@@ -9,6 +9,40 @@ import 'package:study_assistant_mobile/src/services/secure_session_store.dart';
 import 'package:study_assistant_mobile/src/services/widget_snapshot_service.dart';
 
 void main() {
+  test('offline restore removes cached registration notices and their markers',
+      () async {
+    final notice = _assignment(id: 'cx:activity:notice', status: 'completed')
+        .copyWith(title: '大赛报名截至倒计时10天！');
+    final real =
+        _assignment(id: 'cx:activity:work').copyWith(title: '设计竞赛报名系统');
+    SharedPreferences.setMockInitialValues({
+      'local_assignments': jsonEncode([
+        notice.toJson(),
+        notice
+            .copyWith(
+                id: 'cx:activity:pending',
+                title: '设计大赛报名截至倒计时10天！',
+                status: 'pending',
+                deadlineAt: DateTime.now().add(const Duration(days: 1)))
+            .toJson(),
+        real.toJson(),
+      ]),
+      'local_hidden_completed_assignment_ids': [notice.id, 'unrelated'],
+    });
+    final store = AssignmentStore(
+        sessionStore: SecureSessionStore(),
+        notificationService: _NoopNotificationService(),
+        widgetSnapshotService: _NoopWidgetSnapshotService());
+    addTearDown(store.dispose);
+    await store.refreshAssignments();
+    expect(store.findAssignment(notice.id), isNull);
+    expect(store.visibleAssignments.single.id, real.id);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('local_assignments'), isNot(contains(notice.id)));
+    expect(prefs.getStringList('local_hidden_completed_assignment_ids'),
+        ['unrelated']);
+  });
+
   test('pending lists exclude expired homework from either platform', () {
     final store = AssignmentStore(
       sessionStore: SecureSessionStore(),

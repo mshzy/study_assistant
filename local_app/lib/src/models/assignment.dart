@@ -5,13 +5,15 @@ class Assignment {
     required this.title,
     required this.deadlineAt,
     required this.requirementsText,
-    required this.status,
+    required String status,
+    bool closedByPlatform = false,
     required this.lastSyncedAt,
     this.submitUrl,
     this.completedAt,
     this.examStartsAt,
     this.examEndsAt,
-  });
+  })  : status = closedByPlatform && status == 'pending' ? 'ended' : status,
+        closedByPlatform = closedByPlatform || status == 'ended';
 
   final String id;
   final String courseName;
@@ -19,6 +21,8 @@ class Assignment {
   final DateTime? deadlineAt;
   final String requirementsText;
   final String status;
+  // Submission and platform closure are independent.
+  final bool closedByPlatform;
   final String? submitUrl;
   final DateTime? completedAt;
   final DateTime lastSyncedAt;
@@ -43,14 +47,14 @@ class Assignment {
     return date == null ? null : DateTime(date.year, date.month, date.day + 1);
   }
 
-  bool _hasEndedAt(DateTime now) =>
-      status == 'ended' ||
+  bool hasEndedAt(DateTime now) =>
+      closedByPlatform ||
       (!isExam && status == 'overdue') ||
       (visibleUntil?.isAfter(now) == false);
 
-  bool examHasEnded(DateTime now) => isExam && _hasEndedAt(now);
+  bool examHasEnded(DateTime now) => isExam && hasEndedAt(now);
 
-  bool isVisibleAt(DateTime now) => !isCompleted && !_hasEndedAt(now);
+  bool isVisibleAt(DateTime now) => !isCompleted && !hasEndedAt(now);
 
   static int compareByTime(Assignment a, Assignment b) {
     final first = a.deadlineAt;
@@ -71,6 +75,7 @@ class Assignment {
           : DateTime.parse(json['deadlineAt'] as String).toLocal(),
       requirementsText: json['requirementsText'] as String,
       status: json['status'] as String,
+      closedByPlatform: json['closedByPlatform'] == true,
       submitUrl: json['submitUrl'] as String?,
       completedAt: json['completedAt'] == null
           ? null
@@ -90,6 +95,7 @@ class Assignment {
         'deadlineAt': deadlineAt?.toUtc().toIso8601String(),
         'requirementsText': requirementsText,
         'status': status,
+        if (closedByPlatform && status != 'ended') 'closedByPlatform': true,
         'submitUrl': submitUrl,
         'completedAt': completedAt?.toIso8601String(),
         'lastSyncedAt': lastSyncedAt.toIso8601String(),
@@ -104,19 +110,22 @@ class Assignment {
     DateTime? deadlineAt,
     String? requirementsText,
     String? status,
+    bool? closedByPlatform,
     String? submitUrl,
     DateTime? completedAt,
     DateTime? lastSyncedAt,
     DateTime? examEndsAt,
     bool clearCompletedAt = false,
+    bool clearDeadlineAt = false,
   }) {
     return Assignment(
       id: id ?? this.id,
       courseName: courseName ?? this.courseName,
       title: title ?? this.title,
-      deadlineAt: deadlineAt ?? this.deadlineAt,
+      deadlineAt: clearDeadlineAt ? null : deadlineAt ?? this.deadlineAt,
       requirementsText: requirementsText ?? this.requirementsText,
       status: status ?? this.status,
+      closedByPlatform: closedByPlatform ?? this.closedByPlatform,
       submitUrl: submitUrl ?? this.submitUrl,
       completedAt: clearCompletedAt ? null : completedAt ?? this.completedAt,
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
@@ -129,7 +138,7 @@ class Assignment {
   bool get isCompleted =>
       status == 'completed' || status == 'submitted' || status == 'reviewing';
 
-  bool get isOverdue => !isExam && !isCompleted && _hasEndedAt(DateTime.now());
+  bool get isOverdue => !isExam && !isCompleted && hasEndedAt(DateTime.now());
 
   /// 从学习通返回的状态文本推断内部状态
   static String statusFromChaoxing(String? statusName, String? stateText) {

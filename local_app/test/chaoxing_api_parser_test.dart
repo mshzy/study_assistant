@@ -2,6 +2,42 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:study_assistant_mobile/src/local/chaoxing_api_parser.dart';
 
 void main() {
+  test('mixed course activities need homework evidence', () {
+    const course =
+        ChaoxingCourseRef(courseId: '1', clazzId: '2', courseName: '竞赛交流');
+    final feed = {
+      'activeList': [
+        {
+          'id': 1,
+          'nameOne': '蓝桥杯软件赛、电子赛、人工智能赛、专项赛（鸿蒙应用开发）报名截至倒计时10天！',
+          'activeType': 47,
+          'content': '{"creatorRealName":"示例","idCode":"sample"}',
+          'endTime': '2026-12-10 09:44:00',
+        },
+        {'id': 2, 'nameOne': '班级交流活动', 'activeType': 43},
+        {'id': 3, 'nameOne': '作业反馈', 'activeType': 47, 'activeTypeName': '问卷'},
+        {'id': 4, 'nameOne': '作业讲评签到', 'activeType': 2},
+        {'id': 5, 'nameOne': '设计竞赛报名系统', 'activeTypeName': '作业'},
+        {'id': 6, 'nameOne': '阅读第三章', 'workId': 123},
+        {'id': 7, 'nameOne': '章节作业', 'activeType': 47},
+        {'id': 8, 'nameOne': '期末考试报名通知', 'activeTypeName': '通知'},
+        {'id': 9, 'nameOne': '作业：撰写竞赛报名通知', 'activeTypeName': '作业'},
+        {'id': 10, 'nameOne': '作业发布时间调整', 'activeType': 47},
+        {
+          'id': 11,
+          'nameOne': '实验报告',
+          'activeUrl': '/work/doHomeWorkNew?workId=135'
+        },
+      ],
+    };
+    expect(
+        ChaoxingApiParser.parseActivityAssignments(feed, course)
+            .map((item) => item.title),
+        ['设计竞赛报名系统', '阅读第三章', '章节作业', '作业：撰写竞赛报名通知', '实验报告']);
+    expect(
+        ChaoxingApiParser.parseActivityExamAssignments(feed, course), isEmpty);
+  });
+
   test('parses backclazzdata course list', () {
     final courses = ChaoxingApiParser.parseCourseRefs({
       'channelList': [

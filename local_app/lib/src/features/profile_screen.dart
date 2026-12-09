@@ -77,7 +77,8 @@ class ProfileScreen extends StatelessWidget {
                         _SettingsTile(
                           icon: Icons.cloud_queue,
                           title: '数据备份',
-                          subtitle: '${store.assignments.length} 条作业记录保存在本机',
+                          subtitle:
+                              '本机有 ${store.currentHomework.length} 条未截止作业',
                           onTap: () =>
                               _showMessage(context, '当前数据仅本地保存，暂未开启云备份'),
                         ),

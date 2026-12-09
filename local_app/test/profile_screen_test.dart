@@ -36,6 +36,7 @@ void main() {
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final store = AssignmentStore(
+      now: () => DateTime(2026, 12, 1),
       sessionStore: _MemorySessionStore(),
       notificationService: _NoopNotificationService(),
       widgetSnapshotService: _NoopWidgetSnapshotService(),
@@ -47,7 +48,7 @@ void main() {
           id: 'course-$index',
           courseName: '课程$index',
           title: '作业$index',
-          deadlineAt: DateTime(2026, 12, 1),
+          deadlineAt: DateTime(2026, 12, 1).add(Duration(days: index - 2)),
           requirementsText: '',
           status: 'pending',
           lastSyncedAt: DateTime(2026, 10, 28),
@@ -59,6 +60,8 @@ void main() {
     expect(find.text('共 5 门课程'), findsOneWidget);
     expect(find.text('课程3'), findsOneWidget);
     expect(find.text('课程4'), findsNothing);
+    await tester.scrollUntilVisible(find.text('数据备份'), 180);
+    expect(find.text('本机有 2 条未截止作业'), findsOneWidget);
   });
 
   testWidgets('profile exposes add platform account entry', (tester) async {

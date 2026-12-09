@@ -111,6 +111,9 @@ void main() {
         work('马上截止', 10),
         work('仍可提交', 120),
         work('已经交过', -1, status: 'submitted'),
+        work('提前提交', 60, status: 'submitted'),
+        work('平台已关闭', 3600, status: 'ended'),
+        work('cx:exam:future', 3600),
       ]);
       await tester.pumpWidget(MaterialApp(
           home: Scaffold(
@@ -126,12 +129,7 @@ void main() {
       expect(feeds.examCalls, 0);
       await tester.pumpWidget(
           MaterialApp(home: Scaffold(body: StatsScreen(store: store))));
-      for (final (label, value) in [
-        ('待完成', '1'),
-        ('已过期', '2'),
-        ('已完成', '1'),
-        ('总计', '4')
-      ]) {
+      for (final (label, value) in [('待完成', '1'), ('已完成', '1'), ('总计', '2')]) {
         final row = find
             .ancestor(of: find.text(label), matching: find.byType(Row))
             .first;
@@ -139,6 +137,18 @@ void main() {
             findsOneWidget);
       }
       expect(find.text('课程 马上截止'), findsNothing);
+      expect(find.text('已过期'), findsNothing);
+      expect(find.text('50%'), findsOneWidget);
+      // A completed item still has a deadline while the statistics page is open.
+      await tester.pump(const Duration(seconds: 50));
+      expect(find.text('0%'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 60));
+      expect(find.text('0%'), findsOneWidget);
+      expect(find.text('暂无待完成课程'), findsOneWidget);
+      final totalRow =
+          find.ancestor(of: find.text('总计'), matching: find.byType(Row)).first;
+      expect(find.descendant(of: totalRow, matching: find.text('0')),
+          findsOneWidget);
     });
   }
 

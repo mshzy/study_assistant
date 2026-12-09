@@ -118,6 +118,13 @@ class AssignmentStore extends ChangeNotifier {
   List<int> get reminderOffsetsMinutes =>
       List.unmodifiable(_reminderOffsetsMinutes);
   List<Assignment> get assignments => _agenda.items;
+  List<Assignment> get currentHomework {
+    final time = now();
+    return assignments
+        .where((item) => !item.isExam && !item.hasEndedAt(time))
+        .toList(growable: false);
+  }
+
   List<Assignment> get visibleAssignments => visibleAssignmentsAt(now());
   List<Assignment> visibleAssignmentsAt(DateTime time) => assignments
       .where((item) => item.isVisibleAt(time))
@@ -533,7 +540,7 @@ class AssignmentStore extends ChangeNotifier {
     for (final item in assignments) {
       final end = item.visibleUntil;
       if (end != null &&
-          item.isVisibleAt(current) &&
+          !item.hasEndedAt(current) &&
           (next == null || end.isBefore(next))) {
         next = end;
       }

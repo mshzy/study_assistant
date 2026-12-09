@@ -53,6 +53,51 @@ Map<String, dynamic> timetableData({String term = 'autumn'}) => {
     };
 
 void main() {
+  test('platform closure excludes even submitted work across sync and restart',
+      () {
+    final now = DateTime(2026, 12, 9);
+    final activity = ChaoxingApiParser.parseActivityAssignments({
+      'activeList': [
+        {
+          'id': 'one',
+          'activeTypeName': '作业',
+          'name': '阅读',
+          'statusName': '已提交',
+          'state': '已关闭'
+        }
+      ]
+    }, course, now: now)
+        .single;
+    final shuni = ShuniZuilingAssignmentParser.parseJson({
+      'list': [
+        {
+          'id': 'two',
+          'title': '预习',
+          'endTime': '2026-12-20 18:00:00',
+          'submission_status': 'submitted',
+          'statusName': '已截止'
+        }
+      ]
+    }, now: now)
+        .single;
+    for (final item in [activity, shuni]) {
+      final cached = Assignment.fromJson(item.toJson());
+      expect(cached.isCompleted, isTrue);
+      expect(cached.hasEndedAt(now), isTrue);
+      final reopened =
+          item.copyWith(status: 'pending', closedByPlatform: false);
+      final saved =
+          LocalAssignmentRepository.mergeAssignments([cached], [reopened])
+              .single;
+      expect(saved.isCompleted, isTrue);
+      expect(saved.hasEndedAt(now), isFalse);
+      final closedAgain = LocalAssignmentRepository.mergeAssignments(
+          [saved], [reopened.copyWith(closedByPlatform: true)]).single;
+      expect(closedAgain.isCompleted, isTrue);
+      expect(closedAgain.hasEndedAt(now), isTrue);
+    }
+  });
+
   test(
       'platform closure beats pending status even if a deadline is missing or later',
       () {

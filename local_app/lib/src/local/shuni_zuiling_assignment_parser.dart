@@ -215,6 +215,12 @@ class ShuniZuilingAssignmentParser {
         _smartestuRequirements(item) ??
         title;
 
+    final submissionStatus =
+        _firstString(item, const ['submitStatus', 'submission_status']);
+    final statusLabels = [
+      _firstString(item, const ['statusName', 'stateName', 'statusText']),
+      _firstString(item, const ['status', 'state']),
+    ];
     return Assignment(
       id: 'snzl:$id',
       courseName: _firstString(item, const [
@@ -229,7 +235,9 @@ class ShuniZuilingAssignmentParser {
       title: title,
       deadlineAt: deadline,
       requirementsText: requirements,
-      status: _inferStatus(item),
+      status: _inferStatus(submissionStatus,
+          _firstString(item, const ['review_status']), statusLabels),
+      closedByPlatform: homeworkClosed([submissionStatus, ...statusLabels]),
       submitUrl: submitUrl,
       lastSyncedAt: now,
     );
@@ -302,7 +310,8 @@ class ShuniZuilingAssignmentParser {
       title: title,
       deadlineAt: deadline,
       requirementsText: _extractHtmlRequirement(block, cleanText),
-      status: homeworkStatusFromHtml(_inferStatusFromText(cleanText), block),
+      status: _inferStatusFromText(cleanText),
+      closedByPlatform: homeworkClosedInHtml(block),
       submitUrl: _resolveUrl(sourceUrl, baseUri),
       lastSyncedAt: now,
     );
@@ -371,21 +380,12 @@ class ShuniZuilingAssignmentParser {
     return raw.trim().endsWith('Z') ? local.toUtc().toLocal() : local;
   }
 
-  static String _inferStatus(Map<String, dynamic> item) {
-    final submissionStatus = _firstString(item, const [
-      'submitStatus',
-      'submission_status',
-    ]);
-    final statusLabels = [
-      _firstString(item, const ['statusName', 'stateName', 'statusText']),
-      _firstString(item, const ['status', 'state']),
-    ];
-    final pending =
-        homeworkStatus('pending', [submissionStatus, ...statusLabels]);
+  static String _inferStatus(String? submissionStatus, String? reviewStatus,
+      List<String?> statusLabels) {
     if (submissionStatus != null) {
       switch (submissionStatus) {
         case 'not_submitted':
-          return pending;
+          return 'pending';
         case 'submitted':
         case 'graded':
         case 'completed':
@@ -396,18 +396,15 @@ class ShuniZuilingAssignmentParser {
         return 'submitted';
       }
       if (RegExp(r'(未提交|未完成|待完成|未开始)').hasMatch(submissionStatus)) {
-        return pending;
+        return 'pending';
       }
     }
 
-    final reviewStatus = _firstString(item, const ['review_status']);
     if (reviewStatus == 'reviewed') {
       return 'submitted';
     }
 
-    final inferred =
-        _inferStatusFromText(statusLabels.whereType<String>().join(' '));
-    return inferred == 'pending' ? pending : inferred;
+    return _inferStatusFromText(statusLabels.whereType<String>().join(' '));
   }
 
   static String _inferStatusFromText(String text) {

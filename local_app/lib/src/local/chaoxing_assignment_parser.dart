@@ -2,6 +2,7 @@ import 'package:html/dom.dart';
 import 'package:html/parser.dart' as parser;
 
 import '../models/assignment.dart';
+import 'chaoxing_homework.dart';
 import 'homework_status.dart';
 
 class ChaoxingAssignmentParser {
@@ -32,15 +33,9 @@ class ChaoxingAssignmentParser {
         fallbackCourseName;
 
     final blocks = _workCards(body);
-    if (blocks.isEmpty &&
-        _extractDeadline(_stripTags(normalizedHtml), parsedAt) == null &&
-        !_hasWorkUrl(normalizedHtml)) {
-      return [];
-    }
-    final candidates = blocks.isEmpty ? [normalizedHtml] : blocks;
     final seen = <String>{};
     final assignments = <Assignment>[];
-    for (final block in candidates) {
+    for (final block in blocks) {
       final assignment = _parseBlock(
         block,
         courseName: courseName,
@@ -86,7 +81,8 @@ class ChaoxingAssignmentParser {
           RegExp(r'<p[^>]*>(.*?)</p>', caseSensitive: false, dotAll: true),
         ])?.trim() ??
         _fallbackTitle(cleanText);
-    if (title.isEmpty) {
+    final titleText = _decodeEntities(_stripTags(title)).trim();
+    if (titleText.isEmpty || isChaoxingNoticeTitle(titleText)) {
       return null;
     }
 
@@ -98,10 +94,11 @@ class ChaoxingAssignmentParser {
     return Assignment(
       id: 'cx:$sourcePrefix:$sourceId',
       courseName: blockCourseName,
-      title: _decodeEntities(_stripTags(title)).trim(),
+      title: titleText,
       deadlineAt: deadline?.value,
       requirementsText: _extractRequirement(block, cleanText),
-      status: homeworkStatusFromHtml(_inferStatus(cleanText), block),
+      status: _inferStatus(cleanText),
+      closedByPlatform: homeworkClosedInHtml(block),
       submitUrl: sourceUrl == null
           ? null
           : baseUri.resolve(_decodeEntities(sourceUrl)).toString(),
@@ -174,11 +171,6 @@ class ChaoxingAssignmentParser {
         caseSensitive: false,
       ),
     ]);
-  }
-
-  static bool _hasWorkUrl(String html) {
-    final url = _extractSourceUrl(html);
-    return url != null && _workUrl.hasMatch(url);
   }
 
   static String? _extractSourceId(String block, String? sourceUrl) {
@@ -368,30 +360,48 @@ class ChaoxingAssignmentParser {
 
   static List<String> _workCards(Element body) {
     final cards = <Element>{};
-    final workClass = RegExp(r'work|homework|task|作业', caseSensitive: false);
+    final workClass = RegExp(
+        r'(?:^|[-_])(?:homework|work|task)(?:$|[-_]|item|card|row|box)|作业',
+        caseSensitive: false);
+    final workList = RegExp(r'(?:work|task)[_-]?list', caseSensitive: false);
     final layoutClass = RegExp(
         r'list|wrapper|container|title|meta|status|desc|time|content',
         caseSensitive: false);
-    for (final element in body.querySelectorAll('div, li')) {
+    for (final element in body.querySelectorAll('div, li, article, section')) {
       final dataUrl =
           element.attributes['data-url'] ?? element.attributes['data'] ?? '';
       final hasId = element.attributes['data-id']?.isNotEmpty ?? false;
       final isCard = element.classes.any(
           (name) => workClass.hasMatch(name) && !layoutClass.hasMatch(name));
-      if (!hasId && !isCard && !_workUrl.hasMatch(dataUrl)) continue;
+      final inWorkList = hasId &&
+          _parentsOf(element)
+              .takeWhile((parent) => !cards.contains(parent))
+              .any((parent) => parent.classes.any(workList.hasMatch));
+      if (!inWorkList && !isCard && !isChaoxingWorkLink(dataUrl)) continue;
       // A list wrapper may also have a task-like class. Keep its individual cards.
-      for (var parent = element.parent;
-          parent != null;
-          parent = parent.parent) {
-        cards.remove(parent);
-      }
+      cards.removeAll(_parentsOf(element));
       cards.add(element);
+    }
+    for (final link in body.querySelectorAll('a[href]')) {
+      if (!isChaoxingWorkLink(link.attributes['href'])) continue;
+      final parents = _parentsOf(link);
+      if (parents.any(cards.contains)) continue;
+      final row = parents
+          .where((parent) =>
+              const {'li', 'article', 'tr', 'div'}.contains(parent.localName))
+          .firstOrNull;
+      cards.add(row != null && row.querySelectorAll('a[href]').length == 1
+          ? row
+          : link);
     }
     return cards.map((element) => element.outerHtml).toList();
   }
 
-  static final _workUrl =
-      RegExp(r'/work/|doHomeWork|taskrefId|workId', caseSensitive: false);
+  static Iterable<Element> _parentsOf(Element element) sync* {
+    for (var parent = element.parent; parent != null; parent = parent.parent) {
+      yield parent;
+    }
+  }
 
   static String _stripTags(String value) =>
       value.replaceAll(RegExp(r'<[^>]+>'), ' ');

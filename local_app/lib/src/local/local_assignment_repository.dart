@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/assignment.dart';
+import 'chaoxing_homework.dart';
 import 'homework_status.dart';
 
 class LocalAssignmentRepository {
@@ -125,15 +126,24 @@ class LocalAssignmentRepository {
         byId[assignment.id] = assignment;
         continue;
       }
-      if (hiddenCompletedIds.contains(assignment.id)) {
+      final previous = byId[assignment.id];
+      if (previous != null && previous.isCompleted) {
+        if (!assignment.isExam) {
+          // Keep completion history, but use the current submission window.
+          byId[assignment.id] = previous.copyWith(
+            deadlineAt: assignment.deadlineAt,
+            clearDeadlineAt: assignment.deadlineAt == null,
+            closedByPlatform:
+                assignment.closedByPlatform || assignment.status == 'overdue',
+          );
+        }
         continue;
       }
-      if (byId[assignment.id]?.isCompleted != true) {
-        byId[assignment.id] = assignment.copyWith(
-          status: _statusFor(assignment),
-          clearCompletedAt: true,
-        );
-      }
+      if (hiddenCompletedIds.contains(assignment.id)) continue;
+      byId[assignment.id] = assignment.copyWith(
+        status: _statusFor(assignment),
+        clearCompletedAt: true,
+      );
     }
     final merged = byId.values.toList()..sort(Assignment.compareByTime);
     return merged;
@@ -154,10 +164,14 @@ class LocalAssignmentRepository {
         try {
           final json = row as Map<String, dynamic>;
           var item = Assignment.fromJson(json);
-          // v1.2.1 could save undated Chaoxing HTML cards as pending while
-          // retaining the platform's closed label in the flattened card text.
-          if (item.status == 'pending' &&
-              item.deadlineAt == null &&
+          if (item.id.startsWith('cx:') && isChaoxingNoticeTitle(item.title)) {
+            obsoleteMarkers.add(item.id);
+            repair = true;
+            continue;
+          }
+          // Older HTML snapshots kept the closed label in the card text even
+          // when the saved status only described the student's submission.
+          if (!item.closedByPlatform &&
               (item.id.startsWith('cx:default:') ||
                   item.id.startsWith('cx:manual:')) &&
               item.requirementsText.startsWith('${item.title} ')) {
@@ -165,9 +179,8 @@ class LocalAssignmentRepository {
                 item.requirementsText.substring(item.title.length).trim();
             final label =
                 ' $metadata '.replaceFirst(' ${item.courseName} ', ' ').trim();
-            final status = homeworkStatus(item.status, [label]);
-            if (status != item.status) {
-              item = item.copyWith(status: status);
+            if (homeworkClosed([label])) {
+              item = item.copyWith(closedByPlatform: true);
               repair = true;
             }
           }

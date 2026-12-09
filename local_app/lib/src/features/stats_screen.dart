@@ -15,13 +15,10 @@ class StatsScreen extends StatelessWidget {
     return AnimatedBuilder(
       animation: store,
       builder: (context, _) {
-        final homework = store.assignments.where((item) => !item.isExam);
-        final now = store.now();
-        final visible =
-            homework.where((item) => item.isVisibleAt(now)).toList();
+        final homework = store.currentHomework;
+        final visible = homework.where((item) => !item.isCompleted).toList();
         final total = homework.length;
-        final completed = homework.where((item) => item.isCompleted).length;
-        final overdue = total - visible.length - completed;
+        final completed = total - visible.length;
         final percent = total == 0 ? 0.0 : completed / total;
         final byCourse = _courseCounts(visible);
         return ListView(
@@ -76,7 +73,6 @@ class StatsScreen extends StatelessWidget {
                         children: [
                           _StatRow(label: '已完成', value: completed),
                           _StatRow(label: '待完成', value: visible.length),
-                          _StatRow(label: '已过期', value: overdue),
                           const Divider(),
                           _StatRow(label: '总计', value: total),
                         ],

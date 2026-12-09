@@ -2,6 +2,24 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:study_assistant_mobile/src/local/chaoxing_assignment_parser.dart';
 
 void main() {
+  test('a dated announcement or a generic HTML id is not a homework card', () {
+    const notice = '<li data-id="event"><p>竞赛报名截至倒计时10天！</p>'
+        '<span>截止时间：2026-12-10 09:44</span></li>';
+    List<String> titles(String html) =>
+        ChaoxingAssignmentParser.parseWorkHtml(html,
+                fallbackCourseName: '竞赛交流',
+                sourcePrefix: 'default',
+                baseUri: Uri.parse('https://mooc1.chaoxing.com'))
+            .map((item) => item.title)
+            .toList();
+    expect(titles(notice), isEmpty);
+    expect(titles('<p>开放日 截止时间：2026-12-10 09:44</p>'), isEmpty);
+    expect(
+        titles('$notice<li data-id="navigation">课程资料</li>'
+            '<li data-id="real" class="work-item"><p>设计竞赛报名系统</p></li>'),
+        ['设计竞赛报名系统']);
+  });
+
   test('parses a date-only Chaoxing deadline without throwing', () {
     const html = '''
       <div class="work-item" data-id="date-only">

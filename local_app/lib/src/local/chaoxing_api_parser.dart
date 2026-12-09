@@ -1,5 +1,8 @@
 import '../models/assignment.dart';
+import 'chaoxing_homework.dart';
 import 'homework_status.dart';
+
+enum _ActivityKind { homework, exam, other }
 
 class ChaoxingCourseRef {
   const ChaoxingCourseRef({
@@ -94,26 +97,23 @@ class ChaoxingApiParser {
     final assignments = <Assignment>[];
     for (final item in activities) {
       final activity = _asMap(item);
-      if (activity == null || !_looksLikeHomework(activity)) {
+      if (activity == null) continue;
+      final title = _activityTitle(activity);
+      if (title == null ||
+          _activityKind(activity, title) != _ActivityKind.homework) {
         continue;
       }
       final id = _stringValue(
         activity['id'] ?? activity['activeId'] ?? activity['aid'],
       );
-      final title = _stringValue(
-        activity['nameOne'] ??
-            activity['name'] ??
-            activity['title'] ??
-            activity['activeName'],
-      );
-      if (_isCompletedPeerReview(activity, title ?? '')) {
+      if (_isCompletedPeerReview(activity, title)) {
         continue;
       }
-      if (_isInvalidTitle(title ?? '')) {
+      if (_isInvalidTitle(title)) {
         continue;
       }
       final deadline = _deadlineFrom(activity);
-      if (id == null || title == null || title.isEmpty) {
+      if (id == null) {
         continue;
       }
 
@@ -132,9 +132,9 @@ class ChaoxingApiParser {
                     activity['remark'],
               ) ??
               title,
-          status: homeworkStatus(
-              Assignment.statusFromChaoxing(statusName, state),
-              [statusName, state]),
+          status: Assignment.statusFromChaoxing(statusName, state),
+          closedByPlatform: homeworkClosed(
+              [statusName, state, _stringValue(activity['statusText'])]),
           submitUrl: _activityUrl(course, id),
           lastSyncedAt: parsedAt,
         ),
@@ -164,17 +164,14 @@ class ChaoxingApiParser {
     final assignments = <Assignment>[];
     for (final item in activities) {
       final activity = _asMap(item);
-      if (activity == null || !_looksLikeExam(activity)) {
+      if (activity == null) continue;
+      final title = _activityTitle(activity);
+      if (title == null ||
+          _activityKind(activity, title) != _ActivityKind.exam) {
         continue;
       }
       final id = _stringValue(
         activity['id'] ?? activity['activeId'] ?? activity['aid'],
-      );
-      final title = _stringValue(
-        activity['nameOne'] ??
-            activity['name'] ??
-            activity['title'] ??
-            activity['activeName'],
       );
       final start = _firstTime(activity, const [
         'examStartTime',
@@ -186,7 +183,7 @@ class ChaoxingApiParser {
       final reportedEnd = _firstTime(activity, const ['examEndTime']) ??
           _deadlineFrom(activity);
       final examDate = start ?? reportedEnd;
-      if (id == null || title == null || title.isEmpty) {
+      if (id == null) {
         continue;
       }
 
@@ -248,49 +245,68 @@ class ChaoxingApiParser {
     return assignments;
   }
 
-  static bool _looksLikeExam(Map<String, dynamic> activity) {
-    final type = _stringValue(
-      activity['activeType'] ?? activity['type'] ?? activity['activeTypeName'],
-    );
-    final name = _stringValue(
-          activity['nameOne'] ??
-              activity['name'] ??
-              activity['title'] ??
-              activity['activeName'],
-        ) ??
-        '';
-    if (const {'49', '50'}.contains(type)) return true;
-    if (const {'2', '6', '42', '43', '44', '45', '46', '47'}.contains(type) ||
-        name.contains('作业')) {
-      return false;
-    }
-    return RegExp(r'考试|考核|期末考|期中考|\bexam(?:ination)?\b', caseSensitive: false)
-        .hasMatch(name);
-  }
+  static String? _activityTitle(Map<String, dynamic> activity) =>
+      _stringValue(activity['nameOne'] ??
+          activity['name'] ??
+          activity['title'] ??
+          activity['activeName']);
 
-  // ---------- Shared ----------
+  static final _otherKind = RegExp(
+      r'^(?:(?:课堂|班级|课程|活动|竞赛)?(?:通知|公告|签到|报名|投票|问卷(?:调查)?|抢答|选人|讨论)|notice|announcement|poll|survey|registration)$',
+      caseSensitive: false);
+  static final _homeworkKind = RegExp(
+      r'^(?:(?:课堂|课程|班级|小组|分组|在线|章节|互评)?(?:作业|测验)|homework|assignment|quiz)$',
+      caseSensitive: false);
+  static final _homeworkTitle = RegExp(
+      r'(?:作业|测验)\s*(?:[0-9一二三四五六七八九十]+)?(?:$|[:：（(【\[])|^(?:homework|assignment|quiz)\b',
+      caseSensitive: false);
+  static final _examKind = RegExp(r'^(?:(?:在线|课程|期末|期中)?考试|exam(?:ination)?)$',
+      caseSensitive: false);
+  static final _examTitle =
+      RegExp(r'考试|考核|期末考|期中考|\bexam(?:ination)?\b', caseSensitive: false);
 
-  static bool _looksLikeHomework(Map<String, dynamic> activity) {
-    final type = _stringValue(
-      activity['activeType'] ?? activity['type'] ?? activity['activeTypeName'],
-    );
-    final name = _stringValue(
-          activity['nameOne'] ??
-              activity['name'] ??
-              activity['title'] ??
-              activity['activeName'],
-        ) ??
-        '';
-    // Don't classify exam-type activities as homework
-    if (_looksLikeExam(activity)) {
-      return false;
+  static _ActivityKind _activityKind(
+      Map<String, dynamic> activity, String title) {
+    final type = _stringValue(activity['activeType'] ?? activity['type']);
+    final labels = [
+      activity['activeTypeName'],
+      activity['typeName'],
+      activity['nameTwo'],
+      type
+    ].whereType<String>().map((label) => label.trim());
+    if (isChaoxingNoticeTitle(title) ||
+        const {'2', '6'}.contains(type) ||
+        labels.any(_otherKind.hasMatch)) {
+      return _ActivityKind.other;
     }
-    if (name.contains('作业') ||
-        name.contains('测验') ||
-        name.toLowerCase().contains('homework')) {
-      return true;
+    if (const {'49', '50'}.contains(type) || labels.any(_examKind.hasMatch)) {
+      return _ActivityKind.exam;
     }
-    return const {'42', '43', '44', '45', '46', '47'}.contains(type);
+    final hasWorkId =
+        ['workId', 'workid', 'homeworkId', 'taskrefId'].any((key) {
+      final raw = activity[key];
+      if (raw is num) return raw > 0;
+      if (raw is! String) return false;
+      final value = raw.trim();
+      return value.isNotEmpty && !const {'0', '-1', 'null'}.contains(value);
+    });
+    if (labels.any(_homeworkKind.hasMatch) ||
+        hasWorkId ||
+        ['url', 'activeUrl', 'detailUrl', 'workUrl']
+            .any((key) => isChaoxingWorkLink(_stringValue(activity[key])))) {
+      return _ActivityKind.homework;
+    }
+    // The mixed activity feed also uses these codes for non-homework events.
+    // A bare code or an end time cannot identify an assignment.
+    const legacyCodes = {'42', '43', '44', '45', '46', '47'};
+    if ((type == null || legacyCodes.contains(type)) &&
+        _homeworkTitle.hasMatch(title)) {
+      return _ActivityKind.homework;
+    }
+    if (!legacyCodes.contains(type) && _examTitle.hasMatch(title)) {
+      return _ActivityKind.exam;
+    }
+    return _ActivityKind.other;
   }
 
   static bool _isInvalidTitle(String title) {
