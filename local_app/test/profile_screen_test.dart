@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import 'package:study_assistant_mobile/src/services/app_update_service.dart';
 import 'package:study_assistant_mobile/src/services/assignment_store.dart';
 import 'package:study_assistant_mobile/src/services/external_link_service.dart';
 import 'package:study_assistant_mobile/src/services/local_notification_service.dart';
+import 'package:study_assistant_mobile/src/services/profile_avatar_cache.dart';
 import 'package:study_assistant_mobile/src/services/secure_session_store.dart';
 import 'package:study_assistant_mobile/src/services/widget_snapshot_service.dart';
 
@@ -73,9 +75,13 @@ void main() {
     expect(find.text('添加平台账号'), findsOneWidget);
   });
 
-  testWidgets('profile uses Chaoxing student display name', (tester) async {
+  testWidgets(
+      'profile shows the restored name and preloaded portrait on its first frame',
+      (tester) async {
     SharedPreferences.setMockInitialValues({'auto_sync_interval_minutes': 0});
+    final avatar = _PreloadedAvatar();
     final store = AssignmentStore(
+      profileAvatar: avatar,
       sessionStore: _MemorySessionStore(
         displayName: '李雷',
         avatarUrl: 'https://photo.chaoxing.com/p/998877_160',
@@ -91,59 +97,8 @@ void main() {
     expect(find.text('李雷'), findsOneWidget);
     expect(find.text('小明同学'), findsNothing);
     final image = tester.widget<Image>(find.byType(Image));
-    expect((image.image as NetworkImage).url,
-        'https://photo.chaoxing.com/p/998877_160?psize=160_160c&ext=png');
-  });
-
-  testWidgets('profile avatar sends Chaoxing image headers', (tester) async {
-    SharedPreferences.setMockInitialValues({'auto_sync_interval_minutes': 0});
-    final store = AssignmentStore(
-      sessionStore: _MemorySessionStore(
-        displayName: '鏉庨浄',
-        avatarUrl:
-            'https://p.cldisk.com/star3/160_160c/05055cacb0d79d5f723c99d1beca393a.png',
-      ),
-      notificationService: _NoopNotificationService(),
-      widgetSnapshotService: _NoopWidgetSnapshotService(),
-    );
-    addTearDown(store.dispose);
-    await store.restoreSession();
-
-    await tester.pumpWidget(MaterialApp(home: ProfileScreen(store: store)));
-
-    final image = tester.widget<Image>(find.byType(Image));
-    final provider = image.image as NetworkImage;
-    expect(
-      provider.url,
-      'https://p.cldisk.com/star3/160_160c/05055cacb0d79d5f723c99d1beca393a.png',
-    );
-    expect(provider.headers?['Referer'], 'https://photo.chaoxing.com/');
-    expect(provider.headers?['User-Agent'], contains('Mozilla/5.0'));
-  });
-
-  testWidgets('profile avatar normalizes old Chaoxing photo URLs',
-      (tester) async {
-    SharedPreferences.setMockInitialValues({'auto_sync_interval_minutes': 0});
-    final store = AssignmentStore(
-      sessionStore: _MemorySessionStore(
-        displayName: '鏉庨浄',
-        avatarUrl: 'http://photo.chaoxing.com/p/402733611_120?flag=1',
-      ),
-      notificationService: _NoopNotificationService(),
-      widgetSnapshotService: _NoopWidgetSnapshotService(),
-    );
-    addTearDown(store.dispose);
-    await store.restoreSession();
-
-    await tester.pumpWidget(MaterialApp(home: ProfileScreen(store: store)));
-
-    final image = tester.widget<Image>(find.byType(Image));
-    final provider = image.image as NetworkImage;
-    expect(
-      provider.url,
-      'https://photo.chaoxing.com/p/402733611_120?flag=1&psize=160_160c&ext=png',
-    );
-    expect(provider.headers?['Referer'], 'https://photo.chaoxing.com/');
+    expect(image.image, same(avatar.value));
+    expect(avatar.loadedFor, 'student');
   });
 
   testWidgets('profile checks app update and offers apk download',
@@ -380,6 +335,17 @@ class _FakeExternalLinkService extends ExternalLinkService {
   Future<bool> installApk(String filePath) async {
     installedApkPaths.add(filePath);
     return true;
+  }
+}
+
+class _PreloadedAvatar extends ProfileAvatarCache {
+  String? loadedFor;
+
+  @override
+  Future<void> load(String? owner, String? address) async {
+    loadedFor = owner;
+    value = MemoryImage(base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAE0lEQVR4nGNU8s1jgAEmOAsvBwAr4gDlf/ZGswAAAABJRU5ErkJggg=='));
   }
 }
 

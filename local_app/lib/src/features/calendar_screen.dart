@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../models/assignment.dart';
 import '../app/app_deep_links.dart';
 import '../services/assignment_store.dart';
+import 'academic_widgets.dart';
 
 class CalendarScreen extends StatefulWidget {
   const CalendarScreen({super.key, required this.store});
@@ -192,6 +193,10 @@ class _MonthCard extends StatelessWidget {
         .map((a) => a.deadlineAt!.day)
         .toSet();
     final leading = firstDay.weekday % 7;
+    bool isSelected(int day) =>
+        selectedDate?.year == currentMonth.year &&
+        selectedDate?.month == currentMonth.month &&
+        selectedDate?.day == day;
 
     final cells = <Widget>[
       for (final label in const ['日', '一', '二', '三', '四', '五', '六'])
@@ -206,17 +211,20 @@ class _MonthCard extends StatelessWidget {
         ),
       for (var i = 0; i < leading; i += 1) const SizedBox.shrink(),
       for (var day = 1; day <= daysInMonth; day += 1)
-        _DayCell(
-          day: day,
-          isToday: today.year == currentMonth.year &&
-              today.month == currentMonth.month &&
-              today.day == day,
-          selected: selectedDate != null &&
-              selectedDate!.year == currentMonth.year &&
-              selectedDate!.month == currentMonth.month &&
-              selectedDate!.day == day,
-          hasAssignment: dueDays.contains(day),
-          onTap: () => onDaySelected(day),
+        Semantics(
+          button: true,
+          selected: isSelected(day),
+          child: InkResponse(
+            onTap: () => onDaySelected(day),
+            child: CalendarDateMarker(
+              '$day',
+              isToday: today.year == currentMonth.year &&
+                  today.month == currentMonth.month &&
+                  today.day == day,
+              selected: isSelected(day),
+              hasEvent: dueDays.contains(day),
+            ),
+          ),
         ),
     ];
 
@@ -225,33 +233,12 @@ class _MonthCard extends StatelessWidget {
         padding: const EdgeInsets.all(18),
         child: Column(
           children: [
-            Row(
-              children: [
-                IconButton(
-                  onPressed: onPrevious,
-                  icon: const Icon(Icons.chevron_left),
-                  style: IconButton.styleFrom(
-                    foregroundColor: const Color(0xFF7C8796),
-                  ),
-                ),
-                Expanded(
-                  child: Text(
-                    month,
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleLarge
-                        ?.copyWith(fontWeight: FontWeight.w900),
-                  ),
-                ),
-                IconButton(
-                  onPressed: onNext,
-                  icon: const Icon(Icons.chevron_right),
-                  style: IconButton.styleFrom(
-                    foregroundColor: const Color(0xFF7C8796),
-                  ),
-                ),
-              ],
+            CalendarPeriodHeader(
+              title: month,
+              previousLabel: '上个月',
+              nextLabel: '下个月',
+              onPrevious: onPrevious,
+              onNext: onNext,
             ),
             const SizedBox(height: 18),
             GridView.count(
@@ -262,72 +249,6 @@ class _MonthCard extends StatelessWidget {
               crossAxisSpacing: 8,
               children: cells,
             ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _DayCell extends StatelessWidget {
-  const _DayCell({
-    required this.day,
-    required this.isToday,
-    required this.selected,
-    required this.hasAssignment,
-    required this.onTap,
-  });
-
-  final int day;
-  final bool isToday;
-  final bool selected;
-  final bool hasAssignment;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final bgColor = selected
-        ? colorScheme.primary
-        : isToday
-            ? colorScheme.primary.withValues(alpha: 0.12)
-            : Colors.transparent;
-    final textColor = selected
-        ? Colors.white
-        : isToday
-            ? colorScheme.primary
-            : const Color(0xFF111827);
-
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: bgColor,
-        ),
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            Text(
-              '$day',
-              style: TextStyle(
-                color: textColor,
-                fontWeight:
-                    isToday || selected ? FontWeight.w800 : FontWeight.w500,
-              ),
-            ),
-            if (hasAssignment)
-              Positioned(
-                bottom: 6,
-                child: Container(
-                  width: 4,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: selected ? Colors.white : const Color(0xFFFF9F2E),
-                  ),
-                ),
-              ),
           ],
         ),
       ),
@@ -384,35 +305,9 @@ class _CalendarAssignmentTile extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
-          trailing: _TypePill(label: assignment.typeLabel),
+          trailing: AcademicTag(assignment.typeLabel),
           onTap: () =>
               context.push(AppDeepLinks.assignmentLocation(assignment.id)),
-        ),
-      ),
-    );
-  }
-}
-
-class _TypePill extends StatelessWidget {
-  const _TypePill({required this.label});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: const Color(0xFFEAF3FF),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: Theme.of(context).colorScheme.primary,
-            fontWeight: FontWeight.w700,
-          ),
         ),
       ),
     );

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -198,6 +199,7 @@ class _StudyAssistantAppState extends State<StudyAssistantApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      unawaited(assignmentStore.loadProfileAvatar());
       assignmentStore.runDueAutoSync();
     }
   }
@@ -246,16 +248,19 @@ class _StudyAssistantAppState extends State<StudyAssistantApp>
             GoRoute(
               path: '/calendar',
               builder: (_, __) => CalendarScreen(store: assignmentStore),
-            ),
-            GoRoute(
-              path: '/calendar/exams',
-              builder: (_, __) => ExamScreen(store: assignmentStore),
-            ),
-            GoRoute(
-              path: '/calendar/timetable',
-              builder: (_, __) => TimetableScreen(
-                  key: ValueKey(assignmentStore.chaoxingAccount),
-                  store: assignmentStore),
+              routes: [
+                GoRoute(
+                  path: 'exams',
+                  builder: (_, __) => ExamScreen(store: assignmentStore),
+                ),
+                GoRoute(
+                  path: 'timetable',
+                  builder: (_, __) => TimetableScreen(
+                    key: ValueKey(assignmentStore.chaoxingAccount),
+                    store: assignmentStore,
+                  ),
+                ),
+              ],
             ),
             GoRoute(
               path: '/stats',

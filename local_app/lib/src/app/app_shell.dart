@@ -38,6 +38,7 @@ class _AppShellState extends State<AppShell> {
               context.go('/stats');
               break;
             case 3:
+              widget.assignmentStore.loadProfileAvatar();
               context.go('/profile');
               break;
           }

@@ -8,8 +8,10 @@ class TimetableCache {
   static const _key = 'chaoxing_timetable_v1';
 
   static Map<String, dynamic> _read(SharedPreferences prefs, String owner) {
+    final raw = prefs.get(_key);
+    if (raw is! String) return {};
     try {
-      final cache = jsonDecode(prefs.getString(_key) ?? '{}');
+      final cache = jsonDecode(raw);
       if (cache is Map<String, dynamic> &&
           cache['owner'] == owner &&
           cache['weeks'] is Map) {
@@ -25,10 +27,21 @@ class TimetableCache {
     final cache = _read(prefs, owner);
     final weeks = cache['weeks'];
     if (weeks is! Map) return null;
-    final snapshot = weeks['${week ?? cache['current']}'];
+    final number = week ?? cache['current'];
+    final snapshot = weeks['$number'];
     if (snapshot is! Map<String, dynamic>) return null;
     try {
-      return TimetableWeek.fromJson(snapshot);
+      final result = TimetableWeek.fromJson(snapshot);
+      if (result.number != number ||
+          result.number < 1 ||
+          result.number > result.maxWeek ||
+          result.lessons.any((lesson) =>
+              lesson.weekday < DateTime.monday ||
+              lesson.weekday > DateTime.sunday ||
+              lesson.sections < 1)) {
+        return null;
+      }
+      return result;
     } on Object {
       return null;
     }

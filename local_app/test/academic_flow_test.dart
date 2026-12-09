@@ -4,9 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:study_assistant_mobile/main.dart';
 import 'package:study_assistant_mobile/src/features/assignment_list_screen.dart';
+import 'package:study_assistant_mobile/src/features/exam_screen.dart';
+import 'package:study_assistant_mobile/src/features/timetable_screen.dart';
 import 'package:study_assistant_mobile/src/local/chaoxing_local_client.dart';
 import 'package:study_assistant_mobile/src/models/assignment.dart';
 import 'package:study_assistant_mobile/src/models/timetable_week.dart';
@@ -150,6 +153,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('考试安排'));
     await tester.pumpAndSettle();
+    expect(find.text('最近一场'), findsOneWidget);
+    expect(find.text('A201'), findsOneWidget);
     await tester.tap(find.text('期末考试'));
     await tester.pumpAndSettle();
     expect(find.textContaining('A201'), findsWidgets);
@@ -161,6 +166,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('第 2 周 / 共 3 周'), findsOneWidget);
     expect(find.textContaining('08:00–09:40'), findsOneWidget);
+    await tester.tap(find.text('二'));
+    await tester.pumpAndSettle();
+    expect(find.text('当天没有课程'), findsOneWidget);
+    expect(find.text('高等数学'), findsNothing);
+    await tester.tap(find.text('查看全周'));
+    await tester.pumpAndSettle();
+    expect(find.text('高等数学'), findsOneWidget);
+    await tester.tap(find.text('一'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('下一周'));
     await tester.pumpAndSettle();
     expect(find.text('本周没有课程'), findsOneWidget);
@@ -170,6 +184,73 @@ void main() {
     expect(find.textContaining('本地记录'), findsOneWidget);
     expect(find.text('高等数学'), findsOneWidget);
     expect(feeds.weeks, [null, 3, 2]);
+  });
+
+  testWidgets(
+      'system back from academic pages keeps the selected calendar month',
+      (tester) async {
+    await tester.pumpWidget(StudyAssistantApp(
+        assignmentStore: store,
+        notificationService: notifications,
+        updateService: _NoUpdate()));
+    await tester.tap(find.text('日历'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('下个月'));
+    await tester.pumpAndSettle();
+    final now = DateTime.now();
+    final month = DateFormat('yyyy年M月', 'zh_CN')
+        .format(DateTime(now.year, now.month + 1));
+    for (final page in ['考试安排', '课表']) {
+      await tester.tap(find.text(page));
+      await tester.pumpAndSettle();
+      expect(find.byType(BackButton), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text(month), findsOneWidget);
+    }
+  });
+
+  testWidgets(
+      'large text and long exam titles fit a narrow phone; ongoing, undated and historical exams stay distinct',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 1800);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final now = DateTime.now();
+    Assignment exam(String title, {DateTime? start, DateTime? end}) =>
+        Assignment(
+            id: 'cx:exam:$title',
+            title: title,
+            courseName: '信息技术基础',
+            deadlineAt: start ?? end,
+            examStartsAt: start,
+            examEndsAt: end,
+            requirementsText: '地点：大学城校区教学楼二号楼第五层实验室',
+            status: 'pending',
+            lastSyncedAt: now);
+    final ongoing = exam('计算机科学与技术专业综合实验实践期末考试',
+        start: now.subtract(const Duration(minutes: 5)),
+        end: now.add(const Duration(hours: 2)));
+    store.replaceAssignmentsForTest([
+      ongoing,
+      exam('口试'),
+      exam('笔试', end: now.subtract(const Duration(days: 1)))
+    ]);
+    Widget page(Widget child) => MaterialApp(
+        home: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(1.7)),
+            child: Scaffold(body: child)));
+    await tester.pumpWidget(page(ExamScreen(store: store)));
+    expect(find.text('正在进行'), findsOneWidget);
+    expect(find.text(ongoing.title), findsOneWidget);
+    expect(find.text('时间待定'), findsOneWidget);
+    expect(find.text('已结束'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(page(TimetableScreen(store: store)));
+    await tester.pumpAndSettle();
+    expect(find.text('孙老师'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
 

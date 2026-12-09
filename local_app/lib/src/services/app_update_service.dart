@@ -1,3 +1,4 @@
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -23,8 +24,9 @@ class AppUpdateInfo {
 }
 
 class AppUpdateService {
-  AppUpdateService({Dio? dio, Dio? downloadDio})
-      : _dio = dio ??
+  AppUpdateService({Dio? dio, Dio? downloadDio, Abi? abi})
+      : _abi = abi ?? Abi.current(),
+        _dio = dio ??
             Dio(
               BaseOptions(
                 baseUrl: 'https://api.github.com',
@@ -51,6 +53,9 @@ class AppUpdateService {
 
   final Dio _dio;
   final Dio _downloadDio;
+  final Abi _abi;
+  static final _splitAbi =
+      RegExp(r'(?:^|[-_.])(arm64-v8a|armeabi-v7a|x86_64|x86)(?=[-_.]|$)');
 
   Future<AppUpdateInfo?> checkForUpdate({
     required String currentVersionName,
@@ -213,14 +218,31 @@ class AppUpdateService {
     if (assets is! List) {
       return null;
     }
+    final wanted = switch (_abi) {
+      Abi.androidArm64 => 'arm64-v8a',
+      Abi.androidArm => 'armeabi-v7a',
+      Abi.androidX64 => 'x86_64',
+      Abi.androidIA32 => 'x86',
+      _ => null,
+    };
+    Map<String, dynamic>? universal;
     for (final item in assets) {
       final asset = _asMap(item);
       final name = asset?['name']?.toString().toLowerCase();
-      if (asset != null && name != null && name.endsWith('.apk')) {
+      if (asset == null ||
+          name == null ||
+          !name.endsWith('.apk') ||
+          (asset['browser_download_url']?.toString().trim() ?? '').isEmpty) {
+        continue;
+      }
+      final split = _splitAbi.firstMatch(name)?.group(1);
+      if (split == null) {
+        universal ??= asset;
+      } else if (split == wanted) {
         return asset;
       }
     }
-    return null;
+    return universal;
   }
 
   Map<String, dynamic>? _asMap(dynamic value) {

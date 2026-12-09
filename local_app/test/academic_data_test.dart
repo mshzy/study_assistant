@@ -186,6 +186,28 @@ void main() {
     expect(TimetableCache.get(prefs, 'a', 3), isNull);
   });
 
+  test('a damaged cached week can be replaced by the next refresh', () async {
+    const key = 'chaoxing_timetable_v1';
+    SharedPreferences.setMockInitialValues({key: false});
+    final prefs = await SharedPreferences.getInstance();
+    expect(TimetableCache.get(prefs, 'a', null), isNull);
+    final week = ChaoxingTimetableParser.parse(timetableData());
+    final broken = week.toJson();
+    broken['lessons'][0]['day'] = 8;
+    await prefs.setString(
+        key,
+        jsonEncode({
+          'owner': 'a',
+          'term': week.term,
+          'current': 2,
+          'weeks': {'2': broken},
+        }));
+    expect(TimetableCache.get(prefs, 'a', null), isNull);
+    await TimetableCache.save(prefs, 'a', week, current: true);
+    expect(TimetableCache.get(prefs, 'a', null)?.lessons.first.weekday,
+        DateTime.monday);
+  });
+
   test('campus and week-specific clock tables use their own section offsets',
       () {
     final data = timetableData();

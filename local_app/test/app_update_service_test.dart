@@ -1,3 +1,4 @@
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -47,6 +48,44 @@ void main() {
     expect(update.apkName, 'study-assistant-v1.0.7.apk');
     expect(update.apkDownloadUrl, contains('/study-assistant-v1.0.7.apk'));
     expect(update.releaseNotes, 'bug fixes');
+  });
+
+  test(
+      'chooses the device APK across release orders and falls back to universal',
+      () async {
+    final names = [
+      'README.txt',
+      'app-arm64-v8a-release.apk',
+      'app-release.apk',
+      'app-x86_64-release.apk',
+      'app-armeabi-v7a-release.apk',
+    ];
+    final dio = Dio()
+      ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+        handler
+            .resolve(Response(requestOptions: options, statusCode: 200, data: {
+          'tag_name': 'v1.2.1',
+          'assets': [
+            for (final name in names)
+              {
+                'name': name,
+                'browser_download_url': 'https://example.org/$name'
+              }
+          ],
+        }));
+      }));
+    Future<String?> selected(Abi abi) async {
+      final update = await AppUpdateService(dio: dio, abi: abi)
+          .checkForUpdate(currentVersionName: '1.2.0', currentVersionCode: 31);
+      return update?.apkName;
+    }
+
+    expect(await selected(Abi.androidArm), 'app-armeabi-v7a-release.apk');
+    expect(await selected(Abi.androidX64), 'app-x86_64-release.apk');
+    expect(await selected(Abi.androidArm64), 'app-arm64-v8a-release.apk');
+    expect(await selected(Abi.androidIA32), 'app-release.apk');
+    names.remove('app-release.apk');
+    expect(await selected(Abi.androidIA32), isNull);
   });
 
   test('ignores release when remote version is not newer', () async {

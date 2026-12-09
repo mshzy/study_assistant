@@ -13,6 +13,7 @@ import '../models/assignment.dart';
 import '../models/assignment_agenda.dart';
 import '../models/timetable_week.dart';
 import 'local_notification_service.dart';
+import 'profile_avatar_cache.dart';
 import 'reminder_rule_store.dart';
 import 'secure_session_store.dart';
 import 'widget_snapshot_service.dart';
@@ -29,10 +30,12 @@ class AssignmentStore extends ChangeNotifier {
     ChaoxingLocalClient? chaoxingClient,
     ShuniZuilingLocalClient? shuniZuilingClient,
     ReminderRuleStore? reminderRuleStore,
+    ProfileAvatarCache? profileAvatar,
   })  : repository = repository ?? LocalAssignmentRepository(),
         chaoxingClient = chaoxingClient ?? ChaoxingLocalClient(),
         shuniZuilingClient = shuniZuilingClient ?? ShuniZuilingLocalClient(),
-        reminderRuleStore = reminderRuleStore ?? ReminderRuleStore();
+        reminderRuleStore = reminderRuleStore ?? ReminderRuleStore(),
+        profileAvatar = profileAvatar ?? ProfileAvatarCache();
 
   final SecureSessionStore sessionStore;
   final LocalNotificationService notificationService;
@@ -41,6 +44,7 @@ class AssignmentStore extends ChangeNotifier {
   final ChaoxingLocalClient chaoxingClient;
   final ShuniZuilingLocalClient shuniZuilingClient;
   final ReminderRuleStore reminderRuleStore;
+  final ProfileAvatarCache profileAvatar;
 
   bool _authenticated = false;
   final _busyActions = <Object>{};
@@ -84,6 +88,8 @@ class AssignmentStore extends ChangeNotifier {
 
   String? get chaoxingAccount => _account;
   String? get profileAvatarUrl => _chaoxingAvatarUrl;
+  Future<void> loadProfileAvatar() =>
+      profileAvatar.load(_account, _chaoxingAvatarUrl);
 
   String get profileDisplayName {
     final name = _chaoxingDisplayName?.trim();
@@ -129,6 +135,11 @@ class AssignmentStore extends ChangeNotifier {
     _account = await sessionStore.readChaoxingAccount();
     _chaoxingDisplayName = await sessionStore.readChaoxingDisplayName();
     _chaoxingAvatarUrl = await sessionStore.readChaoxingAvatarUrl();
+    if (_account != null) {
+      unawaited(loadProfileAvatar());
+    } else {
+      unawaited(profileAvatar.clear());
+    }
     _shuniZuilingAccount = await sessionStore.readShuniZuilingAccount();
     _shuniZuilingSchoolCode = await sessionStore.readShuniZuilingSchoolCode();
     _authenticated = _account != null || _shuniZuilingAccount != null;
@@ -173,19 +184,23 @@ class AssignmentStore extends ChangeNotifier {
       await _writeLocal(() async {
         if (generation != _sessionGeneration) return;
         if (_account != null && _account != normalizedAccount) {
+          await profileAvatar.clear();
           await _discardPlatform((id) =>
               id.startsWith('cx:') || id.startsWith(Assignment.examListPrefix));
           await TimetableCache.clear(await SharedPreferences.getInstance());
         }
+        final avatarUrl = result.avatarUrl ??
+            (_account == normalizedAccount ? _chaoxingAvatarUrl : null);
         await sessionStore.saveChaoxingAccount(
             account: normalizedAccount,
             password: password,
             displayName: result.displayName,
-            avatarUrl: result.avatarUrl);
+            avatarUrl: avatarUrl);
         if (generation != _sessionGeneration) return;
         _account = normalizedAccount;
         _chaoxingDisplayName = result.displayName;
-        _chaoxingAvatarUrl = result.avatarUrl;
+        _chaoxingAvatarUrl = avatarUrl;
+        unawaited(loadProfileAvatar());
         _agreementAccepted = true;
         _authenticated = true;
         loginSucceeded = true;
@@ -428,6 +443,7 @@ class AssignmentStore extends ChangeNotifier {
     shuniZuilingClient.clearSession();
     _authenticated = false;
     _account = null;
+    final clearAvatar = profileAvatar.clear();
     _chaoxingDisplayName = null;
     _chaoxingAvatarUrl = null;
     _shuniZuilingAccount = null;
@@ -440,6 +456,7 @@ class AssignmentStore extends ChangeNotifier {
     _restartAutoSyncTimer();
 
     await _writeLocal(() async {
+      await clearAvatar;
       await sessionStore.clear();
       await repository.clear();
       await TimetableCache.clear(await SharedPreferences.getInstance());
@@ -674,6 +691,7 @@ class AssignmentStore extends ChangeNotifier {
         if (sessionGeneration != _sessionGeneration) return;
         _chaoxingDisplayName = displayName;
         _chaoxingAvatarUrl = avatarUrl;
+        unawaited(loadProfileAvatar());
       });
     }
   }
@@ -794,6 +812,7 @@ class AssignmentStore extends ChangeNotifier {
   @override
   void dispose() {
     _autoSyncTimer?.cancel();
+    profileAvatar.dispose();
     super.dispose();
   }
 }

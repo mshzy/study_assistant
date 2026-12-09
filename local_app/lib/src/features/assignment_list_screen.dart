@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../models/assignment.dart';
 import '../app/app_deep_links.dart';
 import '../services/assignment_store.dart';
+import 'academic_widgets.dart';
 
 class AssignmentListScreen extends StatelessWidget {
   const AssignmentListScreen({super.key, required this.store});
@@ -243,8 +244,6 @@ class _AssignmentCard extends StatelessWidget {
     final time = assignment.deadlineAt;
     final deadline =
         time == null ? '' : DateFormat('M月d日 HH:mm', 'zh_CN').format(time);
-    final day = time == null ? '' : DateFormat('MM.dd', 'zh_CN').format(time);
-    final week = time == null ? '' : DateFormat('E', 'zh_CN').format(time);
     final urgent =
         time != null && time.difference(DateTime.now()).inHours <= 24;
     return Padding(
@@ -259,41 +258,7 @@ class _AssignmentCard extends StatelessWidget {
             child: Row(
               children: [
                 if (compactDate && time != null) ...[
-                  SizedBox(
-                    width: 54,
-                    child: Column(
-                      children: [
-                        Text(
-                          day,
-                          style:
-                              Theme.of(context).textTheme.titleMedium?.copyWith(
-                                    fontWeight: FontWeight.w900,
-                                  ),
-                        ),
-                        const SizedBox(height: 4),
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFEAF3FF),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2,
-                            ),
-                            child: Text(
-                              week,
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.primary,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                  AgendaDateLabel(time),
                   const SizedBox(width: 12),
                 ] else ...[
                   Container(
@@ -365,26 +330,7 @@ class _AssignmentCard extends StatelessWidget {
                       const SizedBox(height: 8),
                       Row(
                         children: [
-                          DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFEAF3FF),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              child: Text(
-                                assignment.typeLabel,
-                                style: TextStyle(
-                                  color: Theme.of(context).colorScheme.primary,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                          ),
+                          AcademicTag(assignment.typeLabel),
                           if (!compactDate) ...[
                             const SizedBox(width: 8),
                             Text(

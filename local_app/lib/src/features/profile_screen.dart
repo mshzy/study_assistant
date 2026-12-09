@@ -8,6 +8,7 @@ import '../app/app_platform_capabilities.dart';
 import '../services/app_update_service.dart';
 import '../services/assignment_store.dart';
 import '../services/external_link_service.dart';
+import '../services/profile_avatar_cache.dart';
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({
@@ -41,7 +42,7 @@ class ProfileScreen extends StatelessWidget {
           children: [
             _ProfileHeader(
               displayName: store.profileDisplayName,
-              avatarUrl: store.profileAvatarUrl,
+              avatar: store.profileAvatar,
               accountLabel: store.account ?? '未绑定账号',
             ),
             Transform.translate(
@@ -370,18 +371,16 @@ class _DownloadProgress {
 class _ProfileHeader extends StatelessWidget {
   const _ProfileHeader({
     required this.displayName,
-    required this.avatarUrl,
+    required this.avatar,
     required this.accountLabel,
   });
 
   final String displayName;
-  final String? avatarUrl;
+  final ProfileAvatarCache avatar;
   final String accountLabel;
 
   @override
   Widget build(BuildContext context) {
-    final resolvedAvatarUrl = _profileAvatarUrl(avatarUrl);
-    final avatarHeaders = _profileAvatarHeaders(resolvedAvatarUrl);
     return Container(
       height: 236,
       decoration: const BoxDecoration(
@@ -427,16 +426,16 @@ class _ProfileHeader extends StatelessWidget {
                     ],
                   ),
                   child: ClipOval(
-                    child: resolvedAvatarUrl == null
-                        ? const _DefaultAvatar()
-                        : Image.network(
-                            key: ValueKey(resolvedAvatarUrl),
-                            resolvedAvatarUrl,
-                            headers: avatarHeaders,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) =>
-                                const _DefaultAvatar(),
-                          ),
+                    child: ValueListenableBuilder<ImageProvider?>(
+                      valueListenable: avatar,
+                      builder: (_, image, placeholder) => image == null
+                          ? placeholder!
+                          : Image(
+                              image: image,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => placeholder!),
+                      child: const _DefaultAvatar(),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 16),
@@ -472,38 +471,6 @@ class _ProfileHeader extends StatelessWidget {
       ),
     );
   }
-}
-
-String? _profileAvatarUrl(String? avatarUrl) {
-  final trimmed = avatarUrl?.trim();
-  if (trimmed == null || trimmed.isEmpty) {
-    return null;
-  }
-  final uri = Uri.tryParse(trimmed);
-  if (uri == null) {
-    return trimmed;
-  }
-  if (uri.host.toLowerCase() != 'photo.chaoxing.com') {
-    return trimmed;
-  }
-  final query = Map<String, String>.from(uri.queryParameters)
-    ..['psize'] = '160_160c'
-    ..['ext'] = 'png';
-  return uri.replace(scheme: 'https', queryParameters: query).toString();
-}
-
-Map<String, String>? _profileAvatarHeaders(String? avatarUrl) {
-  final uri = Uri.tryParse(avatarUrl ?? '');
-  final host = uri?.host.toLowerCase();
-  if (host == null ||
-      (host != 'photo.chaoxing.com' && !host.endsWith('.cldisk.com'))) {
-    return null;
-  }
-  return const {
-    'Referer': 'https://photo.chaoxing.com/',
-    'User-Agent':
-        'Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36',
-  };
 }
 
 class _DefaultAvatar extends StatelessWidget {
