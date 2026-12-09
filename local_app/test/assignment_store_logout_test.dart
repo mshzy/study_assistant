@@ -12,6 +12,8 @@ import 'package:study_assistant_mobile/src/services/reminder_rule_store.dart';
 import 'package:study_assistant_mobile/src/services/secure_session_store.dart';
 import 'package:study_assistant_mobile/src/services/widget_snapshot_service.dart';
 
+import 'support/fake_chaoxing_client.dart';
+
 void main() {
   test('logout clears reminder side effects and restores default offsets',
       () async {
@@ -134,7 +136,7 @@ Assignment _assignment(String id) {
   );
 }
 
-class _DelayedChaoxingClient extends ChaoxingLocalClient {
+class _DelayedChaoxingClient extends FakeChaoxingClient {
   final fetchStarted = Completer<void>();
   final fetchResult = Completer<List<Assignment>>();
 
@@ -145,7 +147,7 @@ class _DelayedChaoxingClient extends ChaoxingLocalClient {
   }
 }
 
-class _DelayedRefreshChaoxingClient extends ChaoxingLocalClient {
+class _DelayedRefreshChaoxingClient extends FakeChaoxingClient {
   final loginStarted = Completer<void>();
   final loginResult = Completer<ChaoxingLoginResult>();
   var fetchCount = 0;

@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../models/assignment.dart';
+import '../app/app_deep_links.dart';
 import '../services/assignment_store.dart';
 
 class AssignmentListScreen extends StatelessWidget {
@@ -17,8 +18,9 @@ class AssignmentListScreen extends StatelessWidget {
       builder: (context, _) {
         final assignments = store.visibleAssignments;
         final today = _todayAssignments(assignments);
+        final todayIds = today.map((item) => item.id).toSet();
         final upcoming = assignments
-            .where((item) => !today.contains(item))
+            .where((item) => !todayIds.contains(item.id))
             .toList(growable: false);
         return RefreshIndicator(
           onRefresh: store.syncAssignments,
@@ -43,7 +45,7 @@ class AssignmentListScreen extends StatelessWidget {
                   ),
                   IconButton.filledTonal(
                     onPressed: store.isLoading ? null : store.syncAssignments,
-                    icon: const Icon(Icons.notifications_none),
+                    icon: const Icon(Icons.refresh),
                     tooltip: '刷新作业',
                   ),
                 ],
@@ -61,14 +63,13 @@ class AssignmentListScreen extends StatelessWidget {
                 _SectionHeader(
                   title: '今日待完成',
                   count: today.length,
-                  action: '全部作业',
                 ),
                 const SizedBox(height: 10),
-                for (final assignment in today.take(3))
+                for (final assignment in today)
                   _AssignmentCard(assignment: assignment, compactDate: false),
                 if (upcoming.isNotEmpty) ...[
                   const SizedBox(height: 18),
-                  const _SectionHeader(title: '近期作业'),
+                  const _SectionHeader(title: '其他待办'),
                   const SizedBox(height: 10),
                   for (final assignment in upcoming)
                     _AssignmentCard(assignment: assignment, compactDate: true),
@@ -85,20 +86,11 @@ class AssignmentListScreen extends StatelessWidget {
     final now = DateTime.now();
     final today = assignments
         .where(
-          (item) =>
-              item.deadlineAt.year == now.year &&
-              item.deadlineAt.month == now.month &&
-              item.deadlineAt.day == now.day,
+          (item) => DateUtils.isSameDay(item.deadlineAt, now),
         )
         .toList()
-      ..sort((a, b) => a.deadlineAt.compareTo(b.deadlineAt));
-    if (today.isNotEmpty) {
-      return today;
-    }
-    return ([...assignments]
-          ..sort((a, b) => a.deadlineAt.compareTo(b.deadlineAt)))
-        .take(2)
-        .toList();
+      ..sort(Assignment.compareByTime);
+    return today;
   }
 }
 
@@ -181,12 +173,10 @@ class _SectionHeader extends StatelessWidget {
   const _SectionHeader({
     required this.title,
     this.count,
-    this.action,
   });
 
   final String title;
   final int? count;
-  final String? action;
 
   @override
   Widget build(BuildContext context) {
@@ -209,17 +199,6 @@ class _SectionHeader extends StatelessWidget {
             ),
           ),
         ],
-        const Spacer(),
-        if (action != null)
-          Text(
-            action!,
-            style: const TextStyle(
-              color: Color(0xFF8A94A6),
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        if (action != null)
-          const Icon(Icons.chevron_right, color: Color(0xFF8A94A6), size: 18),
       ],
     );
   }
@@ -261,24 +240,25 @@ class _AssignmentCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final deadline = DateFormat('M月d日 HH:mm', 'zh_CN').format(
-      assignment.deadlineAt,
-    );
-    final day = DateFormat('MM.dd', 'zh_CN').format(assignment.deadlineAt);
-    final week = DateFormat('E', 'zh_CN').format(assignment.deadlineAt);
+    final time = assignment.deadlineAt;
+    final deadline =
+        time == null ? '' : DateFormat('M月d日 HH:mm', 'zh_CN').format(time);
+    final day = time == null ? '' : DateFormat('MM.dd', 'zh_CN').format(time);
+    final week = time == null ? '' : DateFormat('E', 'zh_CN').format(time);
     final urgent =
-        assignment.deadlineAt.difference(DateTime.now()).inHours <= 24;
+        time != null && time.difference(DateTime.now()).inHours <= 24;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Card(
         child: InkWell(
           borderRadius: BorderRadius.circular(12),
-          onTap: () => context.go('/assignments/${assignment.id}'),
+          onTap: () =>
+              context.go(AppDeepLinks.assignmentLocation(assignment.id)),
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Row(
               children: [
-                if (compactDate) ...[
+                if (compactDate && time != null) ...[
                   SizedBox(
                     width: 54,
                     child: Column(
@@ -343,7 +323,7 @@ class _AssignmentCard extends StatelessWidget {
                         children: [
                           if (!compactDate)
                             Text(
-                              urgent ? '今日截止' : '即将截止',
+                              _relativeDeadline(),
                               style: TextStyle(
                                 color: urgent
                                     ? Theme.of(context).colorScheme.error
@@ -353,7 +333,9 @@ class _AssignmentCard extends StatelessWidget {
                             ),
                           const Spacer(),
                           Text(
-                            compactDate ? _relativeDeadline() : '23:59 截止',
+                            compactDate || time == null
+                                ? _relativeDeadline()
+                                : DateFormat('HH:mm').format(time),
                             style: const TextStyle(
                               color: Color(0xFF8A94A6),
                               fontSize: 12,
@@ -394,7 +376,7 @@ class _AssignmentCard extends StatelessWidget {
                                 vertical: 3,
                               ),
                               child: Text(
-                                '作业',
+                                assignment.typeLabel,
                                 style: TextStyle(
                                   color: Theme.of(context).colorScheme.primary,
                                   fontSize: 12,
@@ -427,14 +409,22 @@ class _AssignmentCard extends StatelessWidget {
   }
 
   String _relativeDeadline() {
-    final diff = assignment.deadlineAt.difference(DateTime.now());
-    if (diff.inDays <= 0) {
-      return '今天截止';
+    final now = DateTime.now();
+    final time = assignment.deadlineAt;
+    if (time == null) return assignment.isExam ? '考试时间待定' : '未提供截止时间';
+    if (!time.isAfter(now)) {
+      if (!assignment.isExam) return '已截止';
+      return assignment.examHasEnded(now) ? '已结束' : '考试时间已到';
     }
-    if (diff.inDays == 1) {
-      return '明天截止';
-    }
-    return '${diff.inDays}天后截止';
+    final days = DateTime.utc(time.year, time.month, time.day)
+        .difference(DateTime.utc(now.year, now.month, now.day))
+        .inDays;
+    final day = days == 0
+        ? '今天'
+        : days == 1
+            ? '明天'
+            : '$days天后';
+    return '$day${assignment.timeLabel}';
   }
 }
 

@@ -57,12 +57,12 @@ class _SyncStatusScreenState extends State<SyncStatusScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                '账号密码和作业数据只保存在本机，不会上传到任何服务器。',
+                '账号凭证保存在本机。同步时只连接对应的平台。',
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
               const SizedBox(height: 4),
               Text(
-                '刷新时会用已保存的账号信息获取学习通和数你最灵作业，并重新安排提醒。',
+                '刷新会更新学习通作业、考试和数你最灵作业，并重新安排提醒。课表可在日历中按周刷新。',
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
               const SizedBox(height: 16),

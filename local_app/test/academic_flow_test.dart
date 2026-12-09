@@ -1,0 +1,264 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:study_assistant_mobile/main.dart';
+import 'package:study_assistant_mobile/src/features/assignment_list_screen.dart';
+import 'package:study_assistant_mobile/src/local/chaoxing_local_client.dart';
+import 'package:study_assistant_mobile/src/models/assignment.dart';
+import 'package:study_assistant_mobile/src/models/timetable_week.dart';
+import 'package:study_assistant_mobile/src/models/widget_snapshot.dart';
+import 'package:study_assistant_mobile/src/services/app_update_service.dart';
+import 'package:study_assistant_mobile/src/services/assignment_store.dart';
+import 'package:study_assistant_mobile/src/services/local_notification_service.dart';
+import 'package:study_assistant_mobile/src/services/secure_session_store.dart';
+import 'package:study_assistant_mobile/src/services/widget_snapshot_service.dart';
+
+void main() {
+  late _Feeds feeds;
+  late _Notifications notifications;
+  late AssignmentStore store;
+  setUpAll(() => initializeDateFormatting('zh_CN'));
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({'auto_sync_interval_minutes': 0});
+    FlutterSecureStorage.setMockInitialValues(
+        {'chaoxingAccount': 'a', 'chaoxingPassword': 'test'});
+    feeds = _Feeds();
+    notifications = _Notifications();
+    store = AssignmentStore(
+        sessionStore: SecureSessionStore(),
+        notificationService: notifications,
+        widgetSnapshotService: _WidgetSnapshot(),
+        chaoxingClient: feeds);
+    await store.restoreSession();
+  });
+  tearDown(() => store.dispose());
+
+  testWidgets(
+      'home shows all of today’s items with actual times and groups future work separately',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 2200);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final now = DateTime.now();
+    Assignment task(int n, DateTime due) => Assignment(
+        id: 'task-$n',
+        title: '任务 $n',
+        courseName: '数学',
+        deadlineAt: due,
+        status: 'pending',
+        requirementsText: '复习',
+        lastSyncedAt: now);
+    final future = task(5, DateTime(now.year, now.month, now.day + 1, 8));
+    store.replaceAssignmentsForTest([
+      for (var i = 1; i <= 4; i++)
+        task(i, DateTime(now.year, now.month, now.day, 8, i)),
+      future,
+    ]);
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: AssignmentListScreen(store: store))));
+    expect(find.text('任务 4'), findsOneWidget);
+    expect(find.text('08:04'), findsOneWidget);
+    store.replaceAssignmentsForTest([future]);
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            key: UniqueKey(), body: AssignmentListScreen(store: store))));
+    expect(find.text('0'), findsOneWidget);
+    expect(find.text('明天截止'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('任务 5')).dy,
+        greaterThan(tester.getTopLeft(find.text('其他待办')).dy));
+  });
+
+  test('one reminder and detail for a two-source exam, including after re-sync',
+      () async {
+    await Future.wait([store.syncAssignments(), store.syncAssignments()]);
+    expect(feeds.examCalls, 1);
+    expect(notifications.tasks, hasLength(1));
+    final otherId = '${Assignment.examListPrefix}b';
+    expect(store.findAssignment(otherId)?.id, 'cx:exam:a');
+    expect(store.findAssignment(otherId)?.requirementsText, contains('A201'));
+    await store.updateCompletion(otherId, true);
+    await store.syncAssignments();
+    expect(store.visibleAssignments, isEmpty);
+    expect(
+        (await store.repository.loadAssignments()).every((e) => e.isCompleted),
+        isTrue);
+  });
+
+  test(
+      'exam endpoint failure preserves exams; a verified empty feed removes pending rows',
+      () async {
+    feeds.activity = false;
+    await store.syncAssignments();
+    feeds.examFails = true;
+    await store.syncAssignments();
+    expect(store.error, contains('部分平台同步失败'));
+    expect(store.visibleAssignments.single.id, '${Assignment.examListPrefix}b');
+    feeds.examFails = false;
+    feeds.listed = false;
+    await store.syncAssignments();
+    expect(store.visibleAssignments, isEmpty);
+    expect(store.error, isNull);
+  });
+
+  test(
+      'a different account cannot inherit cached lessons, past exams or completion markers',
+      () async {
+    await store.syncAssignments();
+    await store.updateCompletion('cx:exam:a', true);
+    await store.syncTimetable();
+    feeds.activity = false;
+    feeds.listed = false;
+    expect(
+        await store.loginChaoxing(
+            account: 'b', password: 'test', agreementAccepted: true),
+        isTrue);
+    expect(store.assignments, isEmpty);
+    expect(await store.cachedTimetable(), isNull);
+    feeds.activity = true;
+    await store.syncAssignments();
+    expect(store.visibleAssignments.single.id, 'cx:exam:a');
+  });
+
+  test('late timetable response cannot recreate a logged-out cache', () async {
+    final delayed = Completer<TimetableWeek>();
+    feeds.delayed = delayed;
+    final pending = store.syncTimetable();
+    await feeds.requestStarted.future;
+    await store.logout();
+    delayed.complete(_week(2));
+    await expectLater(pending, throwsStateError);
+    expect(
+        (await SharedPreferences.getInstance())
+            .containsKey('chaoxing_timetable_v1'),
+        isFalse);
+  });
+
+  testWidgets(
+      'calendar opens exam details and navigates cached, failed and empty timetable weeks',
+      (tester) async {
+    await tester.runAsync(store.syncAssignments);
+    await tester.pumpWidget(StudyAssistantApp(
+        assignmentStore: store,
+        notificationService: notifications,
+        updateService: _NoUpdate()));
+    await tester.tap(find.text('日历'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('考试安排'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('期末考试'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('A201'), findsWidgets);
+    await tester.tap(find.text('返回'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('课表'));
+    await tester.pumpAndSettle();
+    expect(find.text('第 2 周 / 共 3 周'), findsOneWidget);
+    expect(find.textContaining('08:00–09:40'), findsOneWidget);
+    await tester.tap(find.byTooltip('下一周'));
+    await tester.pumpAndSettle();
+    expect(find.text('本周没有课程'), findsOneWidget);
+    feeds.timetableFails = true;
+    await tester.tap(find.byTooltip('上一周'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('本地记录'), findsOneWidget);
+    expect(find.text('高等数学'), findsOneWidget);
+    expect(feeds.weeks, [null, 3, 2]);
+  });
+}
+
+TimetableWeek _week(int n) => TimetableWeek(
+    number: n,
+    maxWeek: 3,
+    term: 'autumn',
+    firstMonday: DateTime(2026, 9, 7),
+    updatedAt: DateTime(2026, 9, 14),
+    lessons: n == 3
+        ? []
+        : const [
+            TimetableLesson(
+                name: '高等数学',
+                weekday: 1,
+                firstSection: 1,
+                sections: 2,
+                room: 'A201',
+                teacher: '孙老师',
+                hours: '08:00–09:40')
+          ]);
+
+class _Feeds extends ChaoxingLocalClient {
+  final start = DateTime.now().add(const Duration(days: 5));
+  bool activity = true;
+  bool listed = true;
+  bool examFails = false;
+  bool timetableFails = false;
+  int examCalls = 0;
+  final weeks = <int?>[];
+  Completer<TimetableWeek>? delayed;
+  final requestStarted = Completer<void>();
+
+  @override
+  bool get hasSession => true;
+  @override
+  Future<ChaoxingLoginResult> login(
+          {required String account, required String password}) async =>
+      const ChaoxingLoginResult(success: true);
+
+  Assignment _exam(String id) => Assignment(
+      id: id,
+      title: '期末考试',
+      courseName: '数学',
+      deadlineAt: start,
+      examStartsAt: start,
+      examEndsAt: start.add(const Duration(hours: 2)),
+      requirementsText: id.startsWith('cx:') ? '地点：A201' : '考试状态：未开始',
+      status: 'pending',
+      lastSyncedAt: start);
+  @override
+  Future<List<Assignment>> fetchAssignments() async =>
+      [if (activity) _exam('cx:exam:a')];
+  @override
+  Future<List<Assignment>> fetchExamList() async {
+    examCalls++;
+    if (examFails) throw const FormatException('invalid page');
+    return [if (listed) _exam('${Assignment.examListPrefix}b')];
+  }
+
+  @override
+  Future<TimetableWeek> fetchTimetable({int? week}) async {
+    weeks.add(week);
+    if (!requestStarted.isCompleted) requestStarted.complete();
+    if (timetableFails) throw const FormatException('offline');
+    return delayed?.future ?? Future.value(_week(week ?? 2));
+  }
+}
+
+class _Notifications extends LocalNotificationService {
+  List<Assignment> tasks = [];
+  @override
+  Future<void> rescheduleAssignments(List<Assignment> assignments,
+      {List<int>? offsetsMinutes}) async {
+    tasks = assignments;
+  }
+}
+
+class _WidgetSnapshot extends WidgetSnapshotService {
+  @override
+  Future<void> saveAssignments(List<Assignment> assignments) async {}
+  @override
+  Future<void> saveSnapshot(List<WidgetSnapshotItem> items) async {}
+}
+
+class _NoUpdate extends AppUpdateService {
+  @override
+  Future<AppUpdateInfo?> checkForUpdate(
+          {required String currentVersionName,
+          required int currentVersionCode}) async =>
+      null;
+}

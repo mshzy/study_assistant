@@ -25,16 +25,20 @@ class WidgetSnapshotService {
   Future<void> saveAssignments(List<Assignment> assignments) {
     final now = DateTime.now();
     final items = assignments
-        .where((assignment) => !assignment.isCompleted)
+        .where((assignment) =>
+            assignment.deadlineAt != null && assignment.isVisibleAt(now))
         .take(6)
         .map(
           (assignment) => WidgetSnapshotItem(
             assignmentId: assignment.id,
-            title: assignment.title,
+            title: assignment.isExam
+                ? '考试 · ${assignment.title}'
+                : assignment.title,
             courseName: assignment.courseName,
-            deadlineAt: assignment.deadlineAt,
-            remainingText: _remainingText(assignment.deadlineAt, now),
-            urgencyLevel: _urgencyLevel(assignment.deadlineAt, now),
+            deadlineAt: assignment.deadlineAt!,
+            remainingText: _remainingText(assignment, now),
+            elapsedText: assignment.examStartsAt == null ? '已截止' : '已开考',
+            urgencyLevel: _urgencyLevel(assignment.deadlineAt!, now),
             deepLinkUrl: AppDeepLinks.assignmentUri(assignment.id),
           ),
         )
@@ -42,11 +46,13 @@ class WidgetSnapshotService {
     return saveSnapshot(items);
   }
 
-  String _remainingText(DateTime deadlineAt, DateTime now) {
-    final minutes = deadlineAt.difference(now).inMinutes;
-    if (minutes <= 0) {
-      return '已截止';
+  String _remainingText(Assignment item, DateTime now) {
+    final remaining = item.deadlineAt!.difference(now);
+    if (remaining <= Duration.zero) {
+      return item.examStartsAt == null ? '已截止' : '已开考';
     }
+    final minutes =
+        (remaining.inMilliseconds / Duration.millisecondsPerMinute).ceil();
     if (minutes < 60) {
       return '$minutes分钟';
     }

@@ -16,7 +16,8 @@ class LocalNotificationService {
   NotificationPayloadHandler? _onPayload;
   String? _pendingPayload;
 
-  static String formatDeadlineRemainingText(int offsetMinutes) {
+  static String formatDeadlineRemainingText(int offsetMinutes,
+      {String action = '截止'}) {
     final safeMinutes = offsetMinutes < 0 ? 0 : offsetMinutes;
     final days = safeMinutes ~/ 1440;
     final hours = (safeMinutes % 1440) ~/ 60;
@@ -26,7 +27,7 @@ class LocalNotificationService {
       if (hours > 0) '$hours 小时',
       if (minutes > 0 || (days == 0 && hours == 0)) '$minutes 分钟',
     ];
-    return '还剩 ${parts.join(' ')}截止';
+    return '还剩 ${parts.join(' ')}$action';
   }
 
   void setPayloadHandler(NotificationPayloadHandler? onPayload) {
@@ -67,8 +68,8 @@ class LocalNotificationService {
             AndroidFlutterLocalNotificationsPlugin>()
         ?.createNotificationChannel(const AndroidNotificationChannel(
           'assignment_deadlines',
-          '作业截止提醒',
-          description: '学习通作业截止前提醒',
+          '学习待办提醒',
+          description: '作业截止和考试时间提醒',
           importance: Importance.high,
         ));
     await _requestNotificationPermission();
@@ -104,16 +105,18 @@ class LocalNotificationService {
     Assignment assignment,
     int offset,
   ) async {
-    final notifyAt = assignment.deadlineAt.subtract(Duration(minutes: offset));
+    final time = assignment.deadlineAt;
+    if (time == null || assignment.examHasEnded(DateTime.now())) return;
+    final notifyAt = time.subtract(Duration(minutes: offset));
     if (notifyAt.difference(DateTime.now()).isNegative) {
       return;
     }
     await _zonedSchedule(
       id: Object.hash('a', assignment.id, offset),
       channelId: 'assignment_deadlines',
-      title: '作业即将截止',
+      title: assignment.isExam ? '考试提醒' : '作业即将截止',
       body:
-          '${assignment.courseName} · ${assignment.title}，${formatDeadlineRemainingText(offset)}',
+          '${assignment.courseName} · ${assignment.title}，${formatDeadlineRemainingText(offset, action: assignment.timeLabel)}',
       notifyAt: notifyAt,
       payload:
           'a:studyassistant:///assignments/${Uri.encodeComponent(assignment.id)}',
@@ -190,7 +193,7 @@ class LocalNotificationService {
         NotificationDetails(
           android: AndroidNotificationDetails(
             channelId,
-            '作业截止提醒',
+            '学习待办提醒',
             importance: Importance.high,
             priority: Priority.high,
             category: AndroidNotificationCategory.reminder,

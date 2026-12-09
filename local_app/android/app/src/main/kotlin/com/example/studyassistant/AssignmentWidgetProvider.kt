@@ -61,20 +61,21 @@ class AssignmentWidgetProvider : AppWidgetProvider() {
             if (deadline.isBlank()) {
                 item.optString("remainingText")
             } else {
-                remainingText(deadline).ifBlank { item.optString("remainingText") }
+                remainingText(deadline, item.optString("elapsedText", "已截止")).ifBlank { item.optString("remainingText") }
             }
         }
         return "${item.optString("courseName")} · $remaining"
     }
 
-    private fun remainingText(rawDeadline: String): String {
+    private fun remainingText(rawDeadline: String, elapsedText: String): String {
         val deadline = try {
             OffsetDateTime.parse(rawDeadline).toInstant()
         } catch (_: Exception) {
             try { Instant.parse(rawDeadline) } catch (_: Exception) { return "" }
         }
-        val minutes = Duration.between(Instant.now(), deadline).toMinutes()
-        if (minutes <= 0) return "已截止"
+        val millis = Duration.between(Instant.now(), deadline).toMillis()
+        if (millis <= 0) return elapsedText
+        val minutes = (millis + 59999) / 60000
         if (minutes < 60) return "${minutes}分钟"
         val hours = (minutes + 59) / 60
         if (hours < 24) return "${hours}小时"

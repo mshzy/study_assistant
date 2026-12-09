@@ -112,7 +112,7 @@ class ChaoxingApiParser {
         continue;
       }
       final deadline = _deadlineFrom(activity);
-      if (id == null || title == null || title.isEmpty || deadline == null) {
+      if (id == null || title == null || title.isEmpty) {
         continue;
       }
 
@@ -173,12 +173,17 @@ class ChaoxingApiParser {
             activity['title'] ??
             activity['activeName'],
       );
-      final examDate = _examTimeFrom(activity);
-      if (id == null || title == null || title.isEmpty || examDate == null) {
-        continue;
-      }
-      // Skip exams that are more than 30 days in the past
-      if (examDate.isBefore(parsedAt.subtract(const Duration(days: 30)))) {
+      final start = _firstTime(activity, const [
+        'examStartTime',
+        'examTime',
+        'startTime',
+        'beginTime',
+        'startDate'
+      ]);
+      final reportedEnd = _firstTime(activity, const ['examEndTime']) ??
+          _deadlineFrom(activity);
+      final examDate = start ?? reportedEnd;
+      if (id == null || title == null || title.isEmpty) {
         continue;
       }
 
@@ -197,7 +202,23 @@ class ChaoxingApiParser {
       final durationMinutes =
           durationStr != null ? int.tryParse(durationStr) : null;
 
-      final completed = examDate.isBefore(parsedAt);
+      final end =
+          reportedEnd != null && (start == null || reportedEnd.isAfter(start))
+              ? reportedEnd
+              : start != null && durationMinutes != null && durationMinutes > 0
+                  ? start.add(Duration(minutes: durationMinutes))
+                  : null;
+      if ((end ?? examDate)
+              ?.isBefore(parsedAt.subtract(const Duration(days: 30))) ==
+          true) {
+        continue;
+      }
+      final examState =
+          _stringValue(activity['statusName'] ?? activity['stateName']);
+      final answerState = _stringValue(
+          activity['answerStatusName'] ?? activity['answerStatus']);
+      final answer =
+          Assignment.statusFromChaoxing(answerState ?? examState, null);
 
       assignments.add(
         Assignment(
@@ -205,15 +226,18 @@ class ChaoxingApiParser {
           courseName: course.courseName,
           title: title,
           deadlineAt: examDate,
+          examStartsAt: start,
+          examEndsAt: end,
           requirementsText: _examRequirementsText(
             title: title,
             location: location,
             durationMinutes: durationMinutes,
             notes: _stringValue(activity['remark'] ?? activity['description']),
           ),
-          status: completed ? 'completed' : 'pending',
+          status: answer == 'pending' && examState?.contains('已结束') == true
+              ? 'ended'
+              : answer,
           submitUrl: _activityUrl(course, id),
-          completedAt: completed ? examDate : null,
           lastSyncedAt: parsedAt,
         ),
       );
@@ -232,16 +256,13 @@ class ChaoxingApiParser {
               activity['activeName'],
         ) ??
         '';
-    // Exam activity types in Chaoxing: 49 is typically exam
-    if (name.contains('考试') ||
-        name.contains('考核') ||
-        name.contains('期末') ||
-        name.contains('期中') ||
-        name.toLowerCase().contains('exam')) {
-      return true;
+    if (const {'49', '50'}.contains(type)) return true;
+    if (const {'2', '6', '42', '43', '44', '45', '46', '47'}.contains(type) ||
+        name.contains('作业')) {
+      return false;
     }
-    // Activity type 49 is exam, 50 is some variants
-    return const {'49', '50'}.contains(type);
+    return RegExp(r'考试|考核|期末考|期中考|\bexam(?:ination)?\b', caseSensitive: false)
+        .hasMatch(name);
   }
 
   // ---------- Shared ----------
@@ -273,8 +294,6 @@ class ChaoxingApiParser {
     if (title.isEmpty) return false;
     final lower = title.toLowerCase();
     if (lower.contains('??') ||
-        lower.contains('??') ||
-        lower.contains('??') ||
         lower.contains('error') ||
         lower.contains('invalid') ||
         lower.contains('function ') ||
@@ -321,77 +340,35 @@ class ChaoxingApiParser {
   }
 
   static DateTime? _deadlineFrom(Map<String, dynamic> activity) {
-    final raw = _stringValue(
-      activity['endTime'] ??
-          activity['deadline'] ??
-          activity['deadlineAt'] ??
-          activity['endtime'] ??
-          activity['endTimeStr'] ??
-          activity['endDate'],
-    );
-    if (raw == null || raw.isEmpty || raw == '0') {
-      return null;
-    }
-
-    final iso = DateTime.tryParse(raw);
-    if (iso != null) {
-      return iso.toLocal();
-    }
-
-    final millis = int.tryParse(raw);
-    if (millis != null) {
-      final value = millis > 100000000000 ? millis : millis * 1000;
-      return DateTime.fromMillisecondsSinceEpoch(value);
-    }
-
-    final normalized = raw
-        .replaceAll('年', '-')
-        .replaceAll('月', '-')
-        .replaceAll('日', '')
-        .replaceAll('/', '-')
-        .trim();
-    final match = RegExp(
-      r'(20\d{2})-(\d{1,2})-(\d{1,2})(?:\s+|T)(\d{1,2}):(\d{2})(?::(\d{2}))?',
-    ).firstMatch(normalized);
-    if (match == null) {
-      return null;
-    }
-    return DateTime(
-      int.parse(match.group(1)!),
-      int.parse(match.group(2)!),
-      int.parse(match.group(3)!),
-      int.parse(match.group(4)!),
-      int.parse(match.group(5)!),
-      int.parse(match.group(6) ?? '0'),
-    );
+    return _firstTime(activity, const [
+      'endTime',
+      'deadline',
+      'deadlineAt',
+      'endtime',
+      'endTimeStr',
+      'endDate'
+    ]);
   }
 
-  static DateTime? _examTimeFrom(Map<String, dynamic> activity) {
-    final examSpecific = _stringValue(
-      activity['examTime'] ??
-          activity['examStartTime'] ??
-          activity['startTime'] ??
-          activity['beginTime'] ??
-          activity['startDate'],
-    );
-    if (examSpecific != null &&
-        examSpecific.isNotEmpty &&
-        examSpecific != '0') {
-      return _parseDateTime(examSpecific);
+  static DateTime? _firstTime(
+      Map<String, dynamic> activity, List<String> keys) {
+    for (final key in keys) {
+      final raw = _stringValue(activity[key]);
+      if (raw == null || raw == '0') continue;
+      final parsed = _parseDateTime(raw);
+      if (parsed != null) return parsed;
     }
-    return _deadlineFrom(activity);
+    return null;
   }
 
   static DateTime? _parseDateTime(String raw) {
+    if (RegExp(r'^\d{10}(?:\d{3})?$').hasMatch(raw)) {
+      final value = int.parse(raw);
+      return DateTime.fromMillisecondsSinceEpoch(
+          raw.length == 10 ? value * 1000 : value);
+    }
     final iso = DateTime.tryParse(raw);
-    if (iso != null) {
-      return iso.toLocal();
-    }
-    final millis = int.tryParse(raw);
-    if (millis != null) {
-      final value = millis > 100000000000 ? millis : millis * 1000;
-      return DateTime.fromMillisecondsSinceEpoch(value);
-    }
+    if (iso != null) return iso.toLocal();
     final normalized = raw
         .replaceAll('年', '-')
         .replaceAll('月', '-')

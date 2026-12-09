@@ -18,6 +18,7 @@ struct AssignmentSnapshotItem: Codable, Identifiable {
     let remainingText: String
     let urgencyLevel: String
     let deepLinkUrl: String
+    var elapsedText: String? = nil
 
     var id: String { assignmentId }
 
@@ -29,8 +30,8 @@ struct AssignmentSnapshotItem: Codable, Identifiable {
 
     var remainingTextNow: String {
         guard let deadlineDate else { return remainingText }
-        let minutes = Int(deadlineDate.timeIntervalSinceNow / 60)
-        if minutes <= 0 { return "已截止" }
+        let minutes = Int(ceil(deadlineDate.timeIntervalSinceNow / 60))
+        if minutes <= 0 { return elapsedText ?? "已截止" }
         if minutes < 60 { return "\(minutes)分钟" }
         let hours = Int(ceil(Double(minutes) / 60))
         if hours < 24 { return "\(hours)小时" }

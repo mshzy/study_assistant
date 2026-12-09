@@ -38,6 +38,13 @@ class ShuniZuilingLocalClient {
   final Dio _dio;
   final Map<String, String> _cookies = {};
   String? _token;
+  int _sessionGeneration = 0;
+
+  void clearSession() {
+    _sessionGeneration++;
+    _token = null;
+    _cookies.clear();
+  }
 
   static const _fallbackSchools = [
     ShuniZuilingSchool(code: 'zzuli', name: '郑州轻工业大学'),
@@ -59,6 +66,7 @@ class ShuniZuilingLocalClient {
 
     final normalizedSchoolCode = schoolCode.trim();
     final normalizedStudentId = schoolUserLocalId.trim();
+    final generation = ++_sessionGeneration;
     final response = await _dio.post<dynamic>(
       '/api/auth/login',
       data: {
@@ -67,9 +75,10 @@ class ShuniZuilingLocalClient {
         'schoolCode': normalizedSchoolCode,
         'schoolUserId': '$normalizedSchoolCode-$normalizedStudentId',
       },
-      options: Options(headers: _headers()),
     );
-    _rememberCookies(response);
+    if (generation != _sessionGeneration) {
+      return const ShuniZuilingLoginResult(success: false, message: '登录已取消');
+    }
     final token = _readToken(response.data);
     if ((response.statusCode ?? 0) >= 400 || token == null || token.isEmpty) {
       return ShuniZuilingLoginResult(
@@ -77,6 +86,8 @@ class ShuniZuilingLocalClient {
         message: _readMessage(response.data) ?? '数你最灵登录失败，请检查账号和密码',
       );
     }
+    _cookies.clear();
+    _rememberCookies(response);
     _token = token;
     return ShuniZuilingLoginResult(success: true, token: token);
   }
@@ -86,6 +97,7 @@ class ShuniZuilingLocalClient {
     List<int> courseIds = const [],
   }) async {
     final token = _token;
+    final generation = _sessionGeneration;
     if (token == null || token.isEmpty) {
       throw StateError('数你最灵未登录');
     }
@@ -98,9 +110,10 @@ class ShuniZuilingLocalClient {
       },
       options: Options(headers: _headers({'Authorization': 'Bearer $token'})),
     );
+    if (generation != _sessionGeneration) throw StateError('数你最灵账号已变更');
     _rememberCookies(response);
     final status = response.statusCode ?? 0;
-    if (status < 200 || status >= 400) {
+    if (status < 200 || status >= 300) {
       throw StateError(_readMessage(response.data) ?? '数你最灵作业同步失败');
     }
     final businessError = _readBusinessError(response.data);
@@ -119,9 +132,7 @@ class ShuniZuilingLocalClient {
     try {
       final response = await _dio.get<dynamic>(
         '/api/schools',
-        options: Options(headers: _headers()),
       );
-      _rememberCookies(response);
       final status = response.statusCode ?? 0;
       if (status >= 200 && status < 400) {
         final schools = _parseSchools(response.data);
@@ -164,8 +175,7 @@ class ShuniZuilingLocalClient {
     for (final assignment in assignments) {
       byId[assignment.id] = assignment;
     }
-    return byId.values.toList()
-      ..sort((a, b) => a.deadlineAt.compareTo(b.deadlineAt));
+    return byId.values.toList()..sort(Assignment.compareByTime);
   }
 
   String? _readToken(dynamic data) {

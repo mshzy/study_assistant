@@ -99,7 +99,7 @@ void main() {
     expect(assignments.first.title, '需求分析报告');
     expect(assignments.first.courseName, '软件工程');
     expect(
-      assignments.first.deadlineAt.toUtc().toIso8601String(),
+      assignments.first.deadlineAt!.toUtc().toIso8601String(),
       '2026-05-08T10:00:00.000Z',
     );
     expect(assignments.first.requirementsText, contains('提交 Markdown'));

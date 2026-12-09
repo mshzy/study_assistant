@@ -9,6 +9,8 @@ import 'package:study_assistant_mobile/src/services/local_notification_service.d
 import 'package:study_assistant_mobile/src/services/secure_session_store.dart';
 import 'package:study_assistant_mobile/src/services/widget_snapshot_service.dart';
 
+import 'support/fake_chaoxing_client.dart';
+
 void main() {
   test('syncAssignments merges Chaoxing and Shuni Zuiling homework', () async {
     SharedPreferences.setMockInitialValues({});
@@ -151,7 +153,7 @@ Assignment _assignment({required String id, required String title}) {
   );
 }
 
-class _FakeChaoxingClient extends ChaoxingLocalClient {
+class _FakeChaoxingClient extends FakeChaoxingClient {
   _FakeChaoxingClient(this.assignments);
 
   final List<Assignment> assignments;
@@ -168,7 +170,7 @@ class _FakeChaoxingClient extends ChaoxingLocalClient {
   Future<List<Assignment>> fetchAssignments() async => assignments;
 }
 
-class _FailingFetchChaoxingClient extends ChaoxingLocalClient {
+class _FailingFetchChaoxingClient extends FakeChaoxingClient {
   @override
   Future<ChaoxingLoginResult> login({
     required String account,

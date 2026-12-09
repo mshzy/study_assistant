@@ -8,6 +8,8 @@ import 'package:study_assistant_mobile/src/services/local_notification_service.d
 import 'package:study_assistant_mobile/src/services/secure_session_store.dart';
 import 'package:study_assistant_mobile/src/services/widget_snapshot_service.dart';
 
+import 'support/fake_chaoxing_client.dart';
+
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -128,7 +130,7 @@ void main() {
   });
 }
 
-class _LoginOnlyChaoxingClient extends ChaoxingLocalClient {
+class _LoginOnlyChaoxingClient extends FakeChaoxingClient {
   @override
   Future<ChaoxingLoginResult> login({
     required String account,
@@ -166,7 +168,7 @@ class _LoginOnlyShuniZuilingClient extends ShuniZuilingLocalClient {
   }
 }
 
-class _RefreshingChaoxingClient extends ChaoxingLocalClient {
+class _RefreshingChaoxingClient extends FakeChaoxingClient {
   @override
   Future<ChaoxingLoginResult> login({
     required String account,

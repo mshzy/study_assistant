@@ -13,6 +13,8 @@ import 'package:study_assistant_mobile/src/services/local_notification_service.d
 import 'package:study_assistant_mobile/src/services/secure_session_store.dart';
 import 'package:study_assistant_mobile/src/services/widget_snapshot_service.dart';
 
+import 'support/fake_chaoxing_client.dart';
+
 void main() {
   testWidgets('login screen switches between Chaoxing and Shuni Zuiling forms',
       (tester) async {
@@ -305,7 +307,7 @@ class _ExistingChaoxingSessionStore extends SecureSessionStore {
   }) async {}
 }
 
-class _SuccessfulChaoxingClient extends ChaoxingLocalClient {
+class _SuccessfulChaoxingClient extends FakeChaoxingClient {
   @override
   Future<ChaoxingLoginResult> login({
     required String account,
@@ -349,7 +351,7 @@ class _DelayedSchoolListShuniZuilingClient extends ShuniZuilingLocalClient {
   }
 }
 
-class _FailingChaoxingClient extends ChaoxingLocalClient {
+class _FailingChaoxingClient extends FakeChaoxingClient {
   @override
   Future<ChaoxingLoginResult> login({
     required String account,

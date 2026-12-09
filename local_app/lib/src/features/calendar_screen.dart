@@ -1,8 +1,9 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../models/assignment.dart';
+import '../app/app_deep_links.dart';
 import '../services/assignment_store.dart';
 
 class CalendarScreen extends StatefulWidget {
@@ -21,12 +22,14 @@ class _CalendarScreenState extends State<CalendarScreen> {
   void _previousMonth() {
     setState(() {
       _currentMonth = DateTime(_currentMonth.year, _currentMonth.month - 1);
+      _selectedDate = null;
     });
   }
 
   void _nextMonth() {
     setState(() {
       _currentMonth = DateTime(_currentMonth.year, _currentMonth.month + 1);
+      _selectedDate = null;
     });
   }
 
@@ -50,19 +53,17 @@ class _CalendarScreenState extends State<CalendarScreen> {
       animation: widget.store,
       builder: (context, _) {
         final assignments = widget.store.visibleAssignments;
-        final filtered = _selectedDate == null
-            ? assignments
-            : assignments
-                .where((a) =>
-                    a.deadlineAt.year == _selectedDate!.year &&
-                    a.deadlineAt.month == _selectedDate!.month &&
-                    a.deadlineAt.day == _selectedDate!.day)
-                .toList()
-              ..sort((a, b) => a.deadlineAt.compareTo(b.deadlineAt));
+        final filtered = assignments.where((item) {
+          final date = item.deadlineAt;
+          return date != null &&
+              date.year == _currentMonth.year &&
+              date.month == _currentMonth.month &&
+              (_selectedDate == null || date.day == _selectedDate!.day);
+        }).toList()
+          ..sort(Assignment.compareByTime);
 
         final grouped = _groupByDate(filtered);
-        final monthLabel =
-            DateFormat('yyyy年M月', 'zh_CN').format(_currentMonth);
+        final monthLabel = DateFormat('yyyy年M月', 'zh_CN').format(_currentMonth);
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
           children: [
@@ -85,13 +86,26 @@ class _CalendarScreenState extends State<CalendarScreen> {
                   )
                 else
                   TextButton.icon(
-                    onPressed: widget.store.syncAssignments,
+                    onPressed: widget.store.isLoading
+                        ? null
+                        : widget.store.syncAssignments,
                     icon: const Icon(Icons.refresh, size: 18),
                     label: const Text('刷新'),
                   ),
               ],
             ),
             const SizedBox(height: 18),
+            Wrap(spacing: 12, runSpacing: 6, children: [
+              OutlinedButton.icon(
+                  onPressed: () => context.go('/calendar/exams'),
+                  icon: const Icon(Icons.event_note),
+                  label: const Text('考试安排')),
+              OutlinedButton.icon(
+                  onPressed: () => context.go('/calendar/timetable'),
+                  icon: const Icon(Icons.view_week_outlined),
+                  label: const Text('课表')),
+            ]),
+            const SizedBox(height: 12),
             _MonthCard(
               month: monthLabel,
               currentMonth: _currentMonth,
@@ -133,14 +147,12 @@ class _CalendarScreenState extends State<CalendarScreen> {
   }
 
   Map<DateTime, List<Assignment>> _groupByDate(List<Assignment> assignments) {
-    final sorted = [...assignments]
-      ..sort((a, b) => a.deadlineAt.compareTo(b.deadlineAt));
     final grouped = <DateTime, List<Assignment>>{};
-    for (final item in sorted) {
+    for (final item in assignments) {
       final key = DateTime(
-        item.deadlineAt.year,
-        item.deadlineAt.month,
-        item.deadlineAt.day,
+        item.deadlineAt!.year,
+        item.deadlineAt!.month,
+        item.deadlineAt!.day,
       );
       grouped.putIfAbsent(key, () => []).add(item);
     }
@@ -175,9 +187,9 @@ class _MonthCard extends StatelessWidget {
         DateTime(currentMonth.year, currentMonth.month + 1, 0).day;
     final dueDays = assignments
         .where((a) =>
-            a.deadlineAt.year == currentMonth.year &&
-            a.deadlineAt.month == currentMonth.month)
-        .map((a) => a.deadlineAt.day)
+            a.deadlineAt?.year == currentMonth.year &&
+            a.deadlineAt?.month == currentMonth.month)
+        .map((a) => a.deadlineAt!.day)
         .toSet();
     final leading = firstDay.weekday % 7;
 
@@ -356,7 +368,7 @@ class _CalendarAssignmentTile extends StatelessWidget {
       child: Card(
         child: ListTile(
           leading: Text(
-            DateFormat('HH:mm', 'zh_CN').format(assignment.deadlineAt),
+            DateFormat('HH:mm', 'zh_CN').format(assignment.deadlineAt!),
             style: Theme.of(context).textTheme.titleMedium?.copyWith(
                   color: Theme.of(context).colorScheme.error,
                   fontWeight: FontWeight.w900,
@@ -372,8 +384,9 @@ class _CalendarAssignmentTile extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
-          trailing: const _TypePill(label: '作业'),
-          onTap: () => context.go('/assignments/${assignment.id}'),
+          trailing: _TypePill(label: assignment.typeLabel),
+          onTap: () =>
+              context.push(AppDeepLinks.assignmentLocation(assignment.id)),
         ),
       ),
     );
@@ -422,7 +435,7 @@ class _CalendarEmpty extends StatelessWidget {
               color: Theme.of(context).colorScheme.primary,
             ),
             const SizedBox(height: 10),
-            const Text('暂无待完成作业'),
+            const Text('所选日期范围内没有待办'),
           ],
         ),
       ),

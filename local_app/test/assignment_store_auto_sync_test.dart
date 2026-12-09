@@ -7,6 +7,8 @@ import 'package:study_assistant_mobile/src/services/local_notification_service.d
 import 'package:study_assistant_mobile/src/services/secure_session_store.dart';
 import 'package:study_assistant_mobile/src/services/widget_snapshot_service.dart';
 
+import 'support/fake_chaoxing_client.dart';
+
 void main() {
   test(
     'auto sync updates changed deadlines and reschedules reminders',
@@ -108,7 +110,7 @@ Assignment _assignment({required DateTime deadlineAt}) {
   );
 }
 
-class _QueuedChaoxingClient extends ChaoxingLocalClient {
+class _QueuedChaoxingClient extends FakeChaoxingClient {
   _QueuedChaoxingClient(this.responses);
 
   final List<List<Assignment>> responses;

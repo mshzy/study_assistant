@@ -1,3 +1,6 @@
+import 'package:html/dom.dart';
+import 'package:html/parser.dart' as parser;
+
 import '../models/assignment.dart';
 
 class ChaoxingAssignmentParser {
@@ -9,46 +12,31 @@ class ChaoxingAssignmentParser {
     DateTime? now,
   }) {
     final parsedAt = now ?? DateTime.now();
-    final courseName = _firstMatch(html, [
+    final body = parser.parse(html).body;
+    if (body == null || body.querySelector('input[type="password"]') != null) {
+      return [];
+    }
+    final normalizedHtml = body.innerHtml;
+    final courseName = _firstMatch(normalizedHtml, [
           RegExp(
-            r'class=["'
-            '][^"'
-            ']*course-name[^"'
-            ']*["'
-            '][^>]*>([^<]+)',
+            r'''class=["'][^"']*course-name[^"']*["'][^>]*>([^<]+)''',
             caseSensitive: false,
           ),
           RegExp(
-            r'class=["'
-            '][^"'
-            ']*courseName[^"'
-            ']*["'
-            '][^>]*>([^<]+)',
+            r'''class=["'][^"']*courseName[^"']*["'][^>]*>([^<]+)''',
             caseSensitive: false,
           ),
           RegExp(r'课程[:：]\s*([^<\n\r]+)'),
         ])?.trim() ??
         fallbackCourseName;
 
-    final itemStartRegex = RegExp(
-      r'<(div|li)\b[^>]*(?:class=["'
-      '][^"'
-      ']*(?:work|homework|task|作业)[^"'
-      ']*["'
-      ']|data-id=["'
-      '][^"'
-      ']+["'
-      ']|data(?:-url)?=["'
-      '][^"'
-      ']*(?:doHomeWork|taskrefId|workId|/work/)[^"'
-      ']*["'
-      '])[^>]*>',
-      caseSensitive: false,
-      dotAll: true,
-    );
-    final blocks = _extractBalancedBlocks(html, itemStartRegex);
-    final candidates = blocks.isEmpty ? <String>[html] : blocks;
-
+    final blocks = _workCards(body);
+    if (blocks.isEmpty &&
+        _extractDeadline(_stripTags(normalizedHtml), parsedAt) == null &&
+        !_hasWorkUrl(normalizedHtml)) {
+      return [];
+    }
+    final candidates = blocks.isEmpty ? [normalizedHtml] : blocks;
     final seen = <String>{};
     final assignments = <Assignment>[];
     for (final block in candidates) {
@@ -82,26 +70,15 @@ class ChaoxingAssignmentParser {
     if (_isInvalidPage(cleanText, block)) {
       return null;
     }
-    final deadline = _extractDeadline(cleanText, now) ??
-        _ParsedDeadline(
-          rawText: '未识别截止时间',
-          value: now.add(const Duration(days: 30)),
-        );
+    final deadline = _extractDeadline(cleanText, now);
 
     final title = _firstMatch(block, [
           RegExp(
-            r'(?:data-title|title)=["'
-            ']([^"'
-            ']+)["'
-            ']',
+            r'''(?:data-title|title)=["']([^"']+)["']''',
             caseSensitive: false,
           ),
           RegExp(
-            r'class=["'
-            '][^"'
-            ']*(?:title|work-title|task-title)[^"'
-            ']*["'
-            '][^>]*>([^<]+)',
+            r'''class=["'][^"']*(?:title|work-title|task-title)[^"']*["'][^>]*>([^<]+)''',
             caseSensitive: false,
           ),
           RegExp(r'<a[^>]*>(.*?)</a>', caseSensitive: false, dotAll: true),
@@ -114,14 +91,14 @@ class ChaoxingAssignmentParser {
 
     final sourceUrl = _extractSourceUrl(block);
     final sourceId = _extractSourceId(block, sourceUrl) ??
-        '${_decodeEntities(_stripTags(title))}:${deadline.rawText}';
+        '${_decodeEntities(_stripTags(title))}:${deadline?.rawText ?? '未识别截止时间'}';
     final blockCourseName = _extractBlockCourseName(block, courseName);
 
     return Assignment(
       id: 'cx:$sourcePrefix:$sourceId',
       courseName: blockCourseName,
       title: _decodeEntities(_stripTags(title)).trim(),
-      deadlineAt: deadline.value,
+      deadlineAt: deadline?.value,
       requirementsText: _extractRequirement(block, cleanText),
       status: _inferStatus(cleanText),
       submitUrl: sourceUrl == null
@@ -138,15 +115,20 @@ class ChaoxingAssignmentParser {
     return 'pending';
   }
 
+  static const _dateText =
+      r'(?:20\d{2}[-/年])?\d{1,2}[-/月]\d{1,2}日?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?';
+  static final _otherTimestamp =
+      RegExp(r'(?:开始|开放|发布|创建|提交)(?:时间|日期)?\s*[:：]?\s*' '$_dateText');
+  static final _labelledDeadline =
+      RegExp(r'(?:截止|结束)(?:时间|日期)?\s*[:：]?\s*' '($_dateText)');
+
   static _ParsedDeadline? _extractDeadline(String cleanText, DateTime now) {
-    final absolute = _firstMatch(cleanText, [
-      RegExp(r'(20\d{2}[-/年]\d{1,2}[-/月]\d{1,2}日?\s+\d{1,2}:\d{2}(?::\d{2})?)'),
-      RegExp(
-          r'(截止时间[:：]\s*(?:20\d{2}[-/年])?\d{1,2}[-/月]\d{1,2}日?\s*\d{1,2}:\d{2})'),
-      RegExp(
-          r'(结束时间[:：]\s*(?:20\d{2}[-/年])?\d{1,2}[-/月]\d{1,2}日?\s*\d{1,2}:\d{2})'),
-      RegExp(r'(20\d{2}[-/]\d{1,2}[-/]\d{1,2})'),
-    ]);
+    final absolute = _labelledDeadline.firstMatch(cleanText)?.group(1) ??
+        _firstMatch(cleanText.replaceAll(_otherTimestamp, ''), [
+          RegExp(
+              r'(20\d{2}[-/年]\d{1,2}[-/月]\d{1,2}日?\s+\d{1,2}:\d{2}(?::\d{2})?)'),
+          RegExp(r'(20\d{2}[-/]\d{1,2}[-/]\d{1,2})'),
+        ]);
     if (absolute != null) {
       return _ParsedDeadline(
         rawText: absolute,
@@ -183,21 +165,19 @@ class ChaoxingAssignmentParser {
   static String? _extractSourceUrl(String block) {
     return _firstMatch(block, [
       RegExp(
-        r'<a[^>]+href=["'
-        ']([^"'
-        ']+)["'
-        ']',
+        r'''<a[^>]+href=["']([^"']+)["']''',
         caseSensitive: false,
       ),
       RegExp(
-        r'data(?:-url)?=["'
-        ']([^"'
-        ']*(?:doHomeWork|taskrefId|workId|/work/)[^"'
-        ']*)["'
-        ']',
+        r'''data(?:-url)?=["']([^"']*(?:doHomeWork|taskrefId|workId|/work/)[^"']*)["']''',
         caseSensitive: false,
       ),
     ]);
+  }
+
+  static bool _hasWorkUrl(String html) {
+    final url = _extractSourceUrl(html);
+    return url != null && _workUrl.hasMatch(url);
   }
 
   static String? _extractSourceId(String block, String? sourceUrl) {
@@ -217,10 +197,7 @@ class ChaoxingAssignmentParser {
 
     final direct = _firstMatch(block, [
       RegExp(
-        r'data-id=["'
-        ']([^"'
-        ']+)["'
-        ']',
+        r'''data-id=["']([^"']+)["']''',
         caseSensitive: false,
       ),
       RegExp(
@@ -234,19 +211,11 @@ class ChaoxingAssignmentParser {
   static String _extractBlockCourseName(String block, String fallback) {
     final named = _firstMatch(block, [
       RegExp(
-        r'class=["'
-        '][^"'
-        ']*course-name[^"'
-        ']*["'
-        '][^>]*>([^<]+)',
+        r'''class=["'][^"']*course-name[^"']*["'][^>]*>([^<]+)''',
         caseSensitive: false,
       ),
       RegExp(
-        r'class=["'
-        '][^"'
-        ']*courseName[^"'
-        ']*["'
-        '][^>]*>([^<]+)',
+        r'''class=["'][^"']*courseName[^"']*["'][^>]*>([^<]+)''',
         caseSensitive: false,
       ),
     ]);
@@ -323,11 +292,7 @@ class ChaoxingAssignmentParser {
   static String _extractRequirement(String block, String cleanText) {
     final desc = _firstMatch(block, [
       RegExp(
-        r'class=["'
-        '][^"'
-        ']*(?:desc|require|content|detail)[^"'
-        ']*["'
-        '][^>]*>(.*?)</',
+        r'''class=["'][^"']*(?:desc|require|content|detail)[^"']*["'][^>]*>(.*?)</''',
         caseSensitive: false,
         dotAll: true,
       ),
@@ -400,38 +365,32 @@ class ChaoxingAssignmentParser {
     return null;
   }
 
-  static List<String> _extractBalancedBlocks(String html, RegExp startPattern) {
-    final blocks = <String>[];
-    var coveredUntil = -1;
-    for (final start in startPattern.allMatches(html)) {
-      if (start.start < coveredUntil) {
-        continue;
+  static List<String> _workCards(Element body) {
+    final cards = <Element>{};
+    final workClass = RegExp(r'work|homework|task|作业', caseSensitive: false);
+    final layoutClass = RegExp(
+        r'list|wrapper|container|title|meta|status|desc|time|content',
+        caseSensitive: false);
+    for (final element in body.querySelectorAll('div, li')) {
+      final dataUrl =
+          element.attributes['data-url'] ?? element.attributes['data'] ?? '';
+      final hasId = element.attributes['data-id']?.isNotEmpty ?? false;
+      final isCard = element.classes.any(
+          (name) => workClass.hasMatch(name) && !layoutClass.hasMatch(name));
+      if (!hasId && !isCard && !_workUrl.hasMatch(dataUrl)) continue;
+      // A list wrapper may also have a task-like class. Keep its individual cards.
+      for (var parent = element.parent;
+          parent != null;
+          parent = parent.parent) {
+        cards.remove(parent);
       }
-      final tag = start.group(1);
-      if (tag == null) {
-        continue;
-      }
-      final tagPattern = RegExp(
-        '</?${RegExp.escape(tag)}\\b[^>]*>',
-        caseSensitive: false,
-      );
-      var depth = 0;
-      for (final tagMatch in tagPattern.allMatches(html, start.start)) {
-        final token = tagMatch.group(0)!;
-        if (token.startsWith('</')) {
-          depth -= 1;
-          if (depth == 0) {
-            coveredUntil = tagMatch.end;
-            blocks.add(html.substring(start.start, coveredUntil));
-            break;
-          }
-        } else if (!token.endsWith('/>')) {
-          depth += 1;
-        }
-      }
+      cards.add(element);
     }
-    return blocks;
+    return cards.map((element) => element.outerHtml).toList();
   }
+
+  static final _workUrl =
+      RegExp(r'/work/|doHomeWork|taskrefId|workId', caseSensitive: false);
 
   static String _stripTags(String value) =>
       value.replaceAll(RegExp(r'<[^>]+>'), ' ');

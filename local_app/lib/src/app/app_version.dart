@@ -2,7 +2,7 @@
   const AppVersion._();
 
   static const name = '1.1.1';
-  static const code = 29;
+  static const code = 30;
 
   static String get display => '$name ($code)';
 }

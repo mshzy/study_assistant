@@ -27,7 +27,7 @@ class ShuniZuilingAssignmentParser {
         assignments.add(assignment);
       }
     }
-    return assignments..sort((a, b) => a.deadlineAt.compareTo(b.deadlineAt));
+    return assignments..sort(Assignment.compareByTime);
   }
 
   static List<Assignment> parseHtml(
@@ -66,7 +66,7 @@ class ShuniZuilingAssignmentParser {
         assignments.add(assignment);
       }
     }
-    return assignments..sort((a, b) => a.deadlineAt.compareTo(b.deadlineAt));
+    return assignments..sort(Assignment.compareByTime);
   }
 
   static dynamic _decodePayload(dynamic payload) {

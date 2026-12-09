@@ -9,24 +9,61 @@ class Assignment {
     required this.lastSyncedAt,
     this.submitUrl,
     this.completedAt,
+    this.examStartsAt,
+    this.examEndsAt,
   });
 
   final String id;
   final String courseName;
   final String title;
-  final DateTime deadlineAt;
+  final DateTime? deadlineAt;
   final String requirementsText;
   final String status;
   final String? submitUrl;
   final DateTime? completedAt;
   final DateTime lastSyncedAt;
+  final DateTime? examStartsAt;
+  final DateTime? examEndsAt;
+
+  static const examListPrefix = 'cx-exam:';
+  bool get isExam => id.startsWith('cx:exam:') || id.startsWith(examListPrefix);
+  String get typeLabel => isExam ? '考试' : '作业';
+  String get timeLabel {
+    if (!isExam) return '截止';
+    if (examStartsAt != null) return '开考';
+    return examEndsAt != null ? '考试截止' : '考试时间';
+  }
+
+  bool examHasEnded(DateTime now) {
+    if (!isExam) return false;
+    if (status == 'ended') return true;
+    final end = examEndsAt;
+    if (end != null) return !now.isBefore(end);
+    // With only a start time, keep the exam on the agenda for that day.
+    final date = deadlineAt;
+    return date != null &&
+        !now.isBefore(DateTime(date.year, date.month, date.day + 1));
+  }
+
+  bool isVisibleAt(DateTime now) => !isCompleted && !examHasEnded(now);
+
+  static int compareByTime(Assignment a, Assignment b) {
+    final first = a.deadlineAt;
+    final second = b.deadlineAt;
+    if (first == null && second == null) return a.title.compareTo(b.title);
+    if (first == null) return 1;
+    if (second == null) return -1;
+    return first.compareTo(second);
+  }
 
   factory Assignment.fromJson(Map<String, dynamic> json) {
     return Assignment(
       id: json['id'] as String,
       courseName: json['courseName'] as String,
       title: json['title'] as String,
-      deadlineAt: DateTime.parse(json['deadlineAt'] as String).toLocal(),
+      deadlineAt: json['deadlineAt'] == null
+          ? null
+          : DateTime.parse(json['deadlineAt'] as String).toLocal(),
       requirementsText: json['requirementsText'] as String,
       status: json['status'] as String,
       submitUrl: json['submitUrl'] as String?,
@@ -34,6 +71,10 @@ class Assignment {
           ? null
           : DateTime.parse(json['completedAt'] as String).toLocal(),
       lastSyncedAt: DateTime.parse(json['lastSyncedAt'] as String).toLocal(),
+      examStartsAt:
+          DateTime.tryParse(json['examStartsAt'] as String? ?? '')?.toLocal(),
+      examEndsAt:
+          DateTime.tryParse(json['examEndsAt'] as String? ?? '')?.toLocal(),
     );
   }
 
@@ -41,12 +82,14 @@ class Assignment {
         'id': id,
         'courseName': courseName,
         'title': title,
-        'deadlineAt': deadlineAt.toIso8601String(),
+        'deadlineAt': deadlineAt?.toUtc().toIso8601String(),
         'requirementsText': requirementsText,
         'status': status,
         'submitUrl': submitUrl,
         'completedAt': completedAt?.toIso8601String(),
         'lastSyncedAt': lastSyncedAt.toIso8601String(),
+        if (isExam) 'examStartsAt': examStartsAt?.toUtc().toIso8601String(),
+        if (isExam) 'examEndsAt': examEndsAt?.toUtc().toIso8601String(),
       };
 
   Assignment copyWith({
@@ -59,6 +102,7 @@ class Assignment {
     String? submitUrl,
     DateTime? completedAt,
     DateTime? lastSyncedAt,
+    DateTime? examEndsAt,
     bool clearCompletedAt = false,
   }) {
     return Assignment(
@@ -71,6 +115,8 @@ class Assignment {
       submitUrl: submitUrl ?? this.submitUrl,
       completedAt: clearCompletedAt ? null : completedAt ?? this.completedAt,
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
+      examStartsAt: examStartsAt,
+      examEndsAt: examEndsAt ?? this.examEndsAt,
     );
   }
 
@@ -78,7 +124,10 @@ class Assignment {
   bool get isCompleted =>
       status == 'completed' || status == 'submitted' || status == 'reviewing';
 
-  bool get isOverdue => !isCompleted && deadlineAt.isBefore(DateTime.now());
+  bool get isOverdue =>
+      !isExam &&
+      !isCompleted &&
+      (deadlineAt?.isBefore(DateTime.now()) ?? false);
 
   /// 从学习通返回的状态文本推断内部状态
   static String statusFromChaoxing(String? statusName, String? stateText) {
@@ -86,13 +135,14 @@ class Assignment {
       statusName ?? '',
       stateText ?? '',
     ].join(' ').toLowerCase();
-    if (RegExp(r'(未完成|未提交|待完成|未开始|进行中|not[_\s-]?submitted|incomplete|pending)')
+    if (RegExp(
+            r'(未完成|未提交|未交卷|未作答|待作答|待完成|未开始|进行中|not[_\s-]?(?:submitted|completed)|incomplete|pending)')
         .hasMatch(text)) {
       return 'pending';
     }
     // 待批阅、已提交、已完成 → completed
     if (RegExp(
-            r'(待批阅|已提交|已完成|待批改|已批阅|已批改|已评价|通过|submitted|graded|reviewed|done|complete)')
+            r'(待批阅|已提交|已完成|已交卷|已作答|已做完|待批改|已批阅|已批改|已评价|通过|submitted|graded|reviewed|done|complete)')
         .hasMatch(text)) {
       return 'submitted';
     }

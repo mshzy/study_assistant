@@ -36,9 +36,11 @@ class AssignmentDetailScreen extends StatelessWidget {
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
-                onPressed: () => context.go('/assignments'),
+                onPressed: () => context.canPop()
+                    ? context.pop()
+                    : context.go('/assignments'),
                 icon: const Icon(Icons.arrow_back),
-                label: const Text('返回主页'),
+                label: Text(context.canPop() ? '返回' : '返回主页'),
               ),
             ),
             const SizedBox(height: 8),
@@ -63,10 +65,15 @@ class AssignmentDetailScreen extends StatelessWidget {
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        DateFormat(
-                          'yyyy年M月d日 HH:mm',
-                          'zh_CN',
-                        ).format(assignment.deadlineAt),
+                        [
+                          if (assignment.deadlineAt case final time?)
+                            '${assignment.timeLabel}　${DateFormat('yyyy年M月d日 HH:mm', 'zh_CN').format(time)}'
+                          else
+                            assignment.isExam ? '考试时间待定' : '未提供截止时间',
+                          if (assignment.examStartsAt != null &&
+                              assignment.examEndsAt != null)
+                            '结束　${DateFormat('yyyy年M月d日 HH:mm', 'zh_CN').format(assignment.examEndsAt!)}',
+                        ].join('\n'),
                       ),
                     ),
                   ],
@@ -81,16 +88,21 @@ class AssignmentDetailScreen extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 20),
-            FilledButton.icon(
-              onPressed: () async {
-                await store.updateCompletion(assignment.id, true);
-                if (context.mounted) {
-                  context.go('/assignments');
-                }
-              },
-              icon: const Icon(Icons.done),
-              label: const Text('标记为已完成'),
-            ),
+            if (!assignment.isCompleted)
+              FilledButton.icon(
+                onPressed: () async {
+                  await store.updateCompletion(assignment.id, true);
+                  if (context.mounted) {
+                    if (context.canPop()) {
+                      context.pop();
+                    } else {
+                      context.go('/assignments');
+                    }
+                  }
+                },
+                icon: const Icon(Icons.done),
+                label: const Text('标记为已完成'),
+              ),
           ],
         );
       },

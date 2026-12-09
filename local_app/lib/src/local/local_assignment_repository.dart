@@ -11,21 +11,7 @@ class LocalAssignmentRepository {
 
   Future<List<Assignment>> loadAssignments() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_assignmentsKey);
-    if (raw == null || raw.isEmpty) {
-      return [];
-    }
-    late final List<Assignment> assignments;
-    try {
-      final data = jsonDecode(raw) as List<dynamic>;
-      assignments = data
-          .map((item) => Assignment.fromJson(item as Map<String, dynamic>))
-          .toList();
-    } catch (_) {
-      await prefs.remove(_assignmentsKey);
-      await prefs.remove(_lastSyncKey);
-      return [];
-    }
+    final assignments = await _loadRawAssignments(prefs);
     await _migrateCompletedAssignments(prefs, assignments);
     final hiddenCompletedIds = _loadCompletedIds(prefs);
     return assignments
@@ -57,20 +43,22 @@ class LocalAssignmentRepository {
 
   Future<List<Assignment>> updateCompletion(
     String assignmentId,
-    bool completed,
-  ) async {
+    bool completed, {
+    String? linkedId,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
+    final allAssignments = await _loadRawAssignments(prefs);
     final hiddenCompletedIds = _loadCompletedIds(prefs);
+    final ids = {assignmentId, if (linkedId != null) linkedId};
     if (completed) {
-      hiddenCompletedIds.add(assignmentId);
+      hiddenCompletedIds.addAll(ids);
     } else {
-      hiddenCompletedIds.remove(assignmentId);
+      hiddenCompletedIds.removeAll(ids);
     }
     await _saveCompletedIds(prefs, hiddenCompletedIds);
 
-    final allAssignments = await _loadRawAssignments(prefs);
     final updated = allAssignments.map((assignment) {
-      if (assignment.id != assignmentId) {
+      if (!ids.contains(assignment.id)) {
         return assignment;
       }
       if (completed) {
@@ -80,7 +68,7 @@ class LocalAssignmentRepository {
         );
       } else {
         return assignment.copyWith(
-          status: _statusFor(assignment.deadlineAt),
+          status: _statusFor(assignment),
           clearCompletedAt: true,
         );
       }
@@ -105,12 +93,23 @@ class LocalAssignmentRepository {
     await prefs.remove(_completedIdsKey);
   }
 
+  Future<void> removePlatform(
+      bool Function(String id) belongsToPlatform) async {
+    final prefs = await SharedPreferences.getInstance();
+    final retained = await _loadRawAssignments(prefs)
+      ..removeWhere((item) => belongsToPlatform(item.id));
+    await prefs.setString(_assignmentsKey,
+        jsonEncode(retained.map((item) => item.toJson()).toList()));
+    final hidden = _loadCompletedIds(prefs)..removeWhere(belongsToPlatform);
+    await _saveCompletedIds(prefs, hidden);
+    await prefs.remove(_lastSyncKey);
+  }
+
   static List<Assignment> mergeAssignments(
     List<Assignment> existing,
     List<Assignment> incoming, {
     Set<String> hiddenCompletedIds = const {},
   }) {
-    final effectiveHiddenCompletedIds = Set<String>.from(hiddenCompletedIds);
     final byId = <String, Assignment>{};
     for (final assignment in existing) {
       if (assignment.isCompleted) {
@@ -125,23 +124,17 @@ class LocalAssignmentRepository {
         byId[assignment.id] = assignment;
         continue;
       }
-      if (effectiveHiddenCompletedIds.contains(assignment.id)) {
+      if (hiddenCompletedIds.contains(assignment.id)) {
         continue;
       }
-      final existingCompleted = existing
-          .where((e) => e.id == assignment.id && e.isCompleted)
-          .firstOrNull;
-      if (existingCompleted != null) {
-        byId[assignment.id] = existingCompleted;
-      } else {
+      if (byId[assignment.id]?.isCompleted != true) {
         byId[assignment.id] = assignment.copyWith(
-          status: _statusFor(assignment.deadlineAt),
+          status: _statusFor(assignment),
           clearCompletedAt: true,
         );
       }
     }
-    final merged = byId.values.toList()
-      ..sort((a, b) => a.deadlineAt.compareTo(b.deadlineAt));
+    final merged = byId.values.toList()..sort(Assignment.compareByTime);
     return merged;
   }
 
@@ -151,10 +144,47 @@ class LocalAssignmentRepository {
     if (raw == null || raw.isEmpty) {
       return [];
     }
-    final data = jsonDecode(raw) as List<dynamic>;
-    return data
-        .map((item) => Assignment.fromJson(item as Map<String, dynamic>))
-        .toList();
+    final assignments = <Assignment>[];
+    final obsoleteMarkers = <String>{};
+    var repair = false;
+    try {
+      final rows = jsonDecode(raw) as List;
+      for (final row in rows) {
+        try {
+          final json = row as Map<String, dynamic>;
+          var item = Assignment.fromJson(json);
+          // Older builds marked exams completed at exactly their scheduled start.
+          if (item.isExam &&
+              !json.containsKey('examStartsAt') &&
+              item.status == 'completed' &&
+              item.completedAt != null &&
+              item.completedAt == item.deadlineAt) {
+            obsoleteMarkers.add(item.id);
+            item = item.copyWith(status: 'pending', clearCompletedAt: true);
+            repair = true;
+          }
+          assignments.add(item);
+        } on Object {
+          repair = true;
+        }
+      }
+    } on Object {
+      repair = true;
+    }
+    if (repair) {
+      if (obsoleteMarkers.isNotEmpty) {
+        await _saveCompletedIds(
+            prefs, _loadCompletedIds(prefs)..removeAll(obsoleteMarkers));
+      }
+      if (assignments.isEmpty) {
+        await prefs.remove(_assignmentsKey);
+        await prefs.remove(_lastSyncKey);
+      } else {
+        await prefs.setString(_assignmentsKey,
+            jsonEncode(assignments.map((item) => item.toJson()).toList()));
+      }
+    }
+    return assignments;
   }
 
   static Set<String> _loadCompletedIds(SharedPreferences prefs) {
@@ -182,12 +212,19 @@ class LocalAssignmentRepository {
     if (completedIds.isEmpty) {
       return;
     }
-    final hiddenCompletedIds = _loadCompletedIds(prefs)..addAll(completedIds);
-    await _saveCompletedIds(prefs, hiddenCompletedIds);
+    final hiddenCompletedIds = _loadCompletedIds(prefs);
+    if (!hiddenCompletedIds.containsAll(completedIds)) {
+      await _saveCompletedIds(prefs, hiddenCompletedIds..addAll(completedIds));
+    }
   }
 
-  static String _statusFor(DateTime deadlineAt) {
-    return deadlineAt.isBefore(DateTime.now()) ? 'overdue' : 'pending';
+  static String _statusFor(Assignment assignment) {
+    if (assignment.isExam) {
+      return assignment.status == 'ended' ? 'ended' : 'pending';
+    }
+    return assignment.deadlineAt?.isBefore(DateTime.now()) == true
+        ? 'overdue'
+        : 'pending';
   }
 
   static bool _isCompletedPeerReview(Assignment assignment) {

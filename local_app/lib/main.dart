@@ -12,6 +12,8 @@ import 'src/app/app_update_download_dialog.dart';
 import 'src/features/assignment_detail_screen.dart';
 import 'src/features/assignment_list_screen.dart';
 import 'src/features/calendar_screen.dart';
+import 'src/features/exam_screen.dart';
+import 'src/features/timetable_screen.dart';
 import 'src/features/login_screen.dart';
 import 'src/features/profile_screen.dart';
 import 'src/features/reminder_settings_screen.dart';
@@ -106,10 +108,7 @@ class _StudyAssistantAppState extends State<StudyAssistantApp>
         );
         debugPrint('[UpdateCheck] checkForUpdate result: $update');
         if (update == null || !mounted) return;
-        // Use postFrameCallback to ensure Navigator is ready
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _showUpdateDialog(update);
-        });
+        _showUpdateDialog(update);
         return;
       } catch (e, stack) {
         debugPrint('[UpdateCheck] Attempt $attempt failed: $e');
@@ -192,6 +191,7 @@ class _StudyAssistantAppState extends State<StudyAssistantApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.notificationService.setPayloadHandler(null);
+    _router.dispose();
     super.dispose();
   }
 
@@ -246,6 +246,16 @@ class _StudyAssistantAppState extends State<StudyAssistantApp>
             GoRoute(
               path: '/calendar',
               builder: (_, __) => CalendarScreen(store: assignmentStore),
+            ),
+            GoRoute(
+              path: '/calendar/exams',
+              builder: (_, __) => ExamScreen(store: assignmentStore),
+            ),
+            GoRoute(
+              path: '/calendar/timetable',
+              builder: (_, __) => TimetableScreen(
+                  key: ValueKey(assignmentStore.chaoxingAccount),
+                  store: assignmentStore),
             ),
             GoRoute(
               path: '/stats',

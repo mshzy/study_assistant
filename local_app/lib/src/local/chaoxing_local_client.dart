@@ -5,6 +5,9 @@ import 'package:dio/dio.dart';
 import '../models/assignment.dart';
 import 'chaoxing_api_parser.dart';
 import 'chaoxing_assignment_parser.dart';
+import 'chaoxing_exam_parser.dart';
+import 'chaoxing_timetable_parser.dart';
+import '../models/timetable_week.dart';
 
 class ChaoxingLoginResult {
   const ChaoxingLoginResult({
@@ -18,6 +21,26 @@ class ChaoxingLoginResult {
   final String? message;
   final String? displayName;
   final String? avatarUrl;
+}
+
+/// A recognized feed was available, but another part could not be read.
+class PartialChaoxingAssignments implements Exception {
+  PartialChaoxingAssignments(this.items,
+      {required this.workPagesUnavailable,
+      required this.coursesUnavailable,
+      required this.failedCourses});
+  final List<Assignment> items;
+  final bool workPagesUnavailable;
+  final bool coursesUnavailable;
+  final Set<String> failedCourses;
+
+  bool keeps(Assignment item) {
+    if (item.id.startsWith('cx:default:')) return workPagesUnavailable;
+    if (item.id.startsWith('cx:activity:') || item.id.startsWith('cx:exam:')) {
+      return coursesUnavailable || failedCourses.contains(item.courseName);
+    }
+    return false;
+  }
 }
 
 class ChaoxingLocalClient {
@@ -42,6 +65,46 @@ class ChaoxingLocalClient {
   final Dio _dio;
   final Map<String, String> _cookies = {};
 
+  bool get hasSession => _cookies.isNotEmpty;
+
+  int _sessionGeneration = 0;
+
+  void clearSession() {
+    _sessionGeneration++;
+    _cookies.clear();
+  }
+
+  Future<TimetableWeek> fetchTimetable({int? week}) async {
+    if (!hasSession) throw StateError('学习通未登录');
+    final response = await _dio.get<dynamic>(
+      'https://kb.chaoxing.com/pc/curriculum/getMyLessons',
+      queryParameters: {if (week != null) 'week': week},
+      options: Options(
+          headers: _headers({
+        'Accept': 'application/json',
+        'Referer': 'https://kb.chaoxing.com/res/pc/curriculum/schedule.html'
+      })),
+    );
+    final payload = _decodeJsonPayload(response.data);
+    if (response.statusCode != 200 ||
+        (payload is Map && payload['msg'].toString().contains('登录'))) {
+      throw StateError('学习通课表暂不可用');
+    }
+    return ChaoxingTimetableParser.parse(payload, week: week);
+  }
+
+  Future<List<Assignment>> fetchExamList() async {
+    if (!hasSession) throw StateError('学习通未登录');
+    final response = await _dio.get<String>(
+      ChaoxingExamParser.listUrl,
+      options: Options(
+          headers: _headers({'Accept': 'text/html'}),
+          responseType: ResponseType.plain),
+    );
+    if (response.statusCode != 200) throw StateError('学习通考试列表暂不可用');
+    return ChaoxingExamParser.parse(response.data ?? '');
+  }
+
   Future<ChaoxingLoginResult> login({
     required String account,
     required String password,
@@ -50,6 +113,7 @@ class ChaoxingLocalClient {
       return const ChaoxingLoginResult(success: false, message: '请输入账号和密码');
     }
 
+    final generation = ++_sessionGeneration;
     final response = await _dio.post<dynamic>(
       'https://passport2-api.chaoxing.com/v11/loginregister',
       data: FormData.fromMap({
@@ -59,7 +123,6 @@ class ChaoxingLocalClient {
         'roleSelect': 'true',
       }),
     );
-    _rememberCookies(response);
     final status = response.statusCode ?? 0;
     final success = status >= 200 &&
         status < 300 &&
@@ -70,9 +133,20 @@ class ChaoxingLocalClient {
         message: _extractMessage(response.data) ?? '学习通登录失败，请检查账号和密码',
       );
     }
+    if (generation != _sessionGeneration) {
+      return const ChaoxingLoginResult(success: false, message: '登录已取消');
+    }
+    _cookies.clear();
+    _rememberCookies(response);
     final sessionProfile = await _completeLoginSession(response.data);
+    if (generation != _sessionGeneration) {
+      return const ChaoxingLoginResult(success: false, message: '登录已取消');
+    }
     final profile = await _fetchProfile(response.data, sessionProfile);
     final avatarUrl = await _resolveAvatarUrl(profile.avatarUrl);
+    if (generation != _sessionGeneration) {
+      return const ChaoxingLoginResult(success: false, message: '登录已取消');
+    }
     return ChaoxingLoginResult(
       success: true,
       displayName: profile.displayName,
@@ -81,24 +155,30 @@ class ChaoxingLocalClient {
   }
 
   Future<List<Assignment>> fetchAssignments() async {
-    final assignments = <Assignment>[];
-    assignments.addAll(await _fetchActivityAssignments());
-    assignments.addAll(await _fetchWorkPages());
-
-    final deduped = _dedupeAssignments(assignments);
-    if (deduped.isEmpty) {
-      throw StateError('没有获取到作业。学习通当前可能没有未完成作业，或学校接口暂时不可用。');
+    final failedCourses = <String>{};
+    final activities = await _fetchActivityAssignments(failedCourses);
+    final work = await _fetchWorkPages();
+    if (activities == null && work == null) throw StateError('未能读取学习通作业列表');
+    final deduped = _dedupeAssignments([...?activities, ...?work]);
+    if ((activities == null && hasSession) ||
+        work == null ||
+        failedCourses.isNotEmpty) {
+      throw PartialChaoxingAssignments(deduped,
+          workPagesUnavailable: work == null,
+          coursesUnavailable: activities == null,
+          failedCourses: failedCourses);
     }
     return deduped;
   }
 
   // ---------- Assignment fetching ----------
 
-  Future<List<Assignment>> _fetchActivityAssignments() async {
+  Future<List<Assignment>?> _fetchActivityAssignments(
+      Set<String> failedCourses) async {
     final mcode =
         _readCookie('UID') ?? _readCookie('uid') ?? _readCookie('_uid');
     if (mcode == null || mcode.isEmpty) {
-      return [];
+      return null;
     }
 
     final courseResponse = await _safeGet<dynamic>(
@@ -106,10 +186,13 @@ class ChaoxingLocalClient {
       queryParameters: {'view': 'json', 'mcode': mcode},
       headers: {'Accept': 'application/json'},
     );
-    final courses = ChaoxingApiParser.parseCourseRefs(courseResponse?.data);
-    if (courses.isEmpty) {
-      return [];
-    }
+    final payload = _decodeJsonPayload(courseResponse?.data);
+    if (payload is! Map) return null;
+    final channels =
+        payload['channelList'] ?? payload['data'] ?? payload['courses'];
+    if (channels is! List) return null;
+    final courses = ChaoxingApiParser.parseCourseRefs(payload);
+    if (courses.isEmpty && channels.isNotEmpty) return null;
 
     final assignments = <Assignment>[];
     for (final course in courses) {
@@ -123,20 +206,24 @@ class ChaoxingLocalClient {
         },
         headers: {'Accept': 'application/json'},
       );
-      if (response == null) {
+      final data = _decodeJsonPayload(response?.data);
+      final body = data is Map ? data['data'] ?? data : null;
+      if (body is! Map ||
+          (body['activeList'] ?? body['list'] ?? body['activities']) is! List) {
+        failedCourses.add(course.courseName);
         continue;
       }
       assignments.addAll(
-        ChaoxingApiParser.parseActivityAssignments(response.data, course),
+        ChaoxingApiParser.parseActivityAssignments(data, course),
       );
       assignments.addAll(
-        ChaoxingApiParser.parseActivityExamAssignments(response.data, course),
+        ChaoxingApiParser.parseActivityExamAssignments(data, course),
       );
     }
     return assignments;
   }
 
-  Future<List<Assignment>> _fetchWorkPages() async {
+  Future<List<Assignment>?> _fetchWorkPages() async {
     final pages = <_CourseWorkPage>[
       const _CourseWorkPage(
         courseName: '学习通课程',
@@ -151,6 +238,7 @@ class ChaoxingLocalClient {
     ];
 
     final assignments = <Assignment>[];
+    var recognized = false;
     for (final page in pages) {
       final response = await _safeGet<dynamic>(
         page.uri,
@@ -160,16 +248,18 @@ class ChaoxingLocalClient {
         continue;
       }
       final html = response.data?.toString() ?? '';
-      assignments.addAll(
-        ChaoxingAssignmentParser.parseWorkHtml(
-          html,
-          fallbackCourseName: page.courseName,
-          sourcePrefix: page.sourcePrefix,
-          baseUri: Uri.parse(page.uri),
-        ),
+      final parsed = ChaoxingAssignmentParser.parseWorkHtml(
+        html,
+        fallbackCourseName: page.courseName,
+        sourcePrefix: page.sourcePrefix,
+        baseUri: Uri.parse(page.uri),
       );
+      if (parsed.isNotEmpty || RegExp('暂无(?:待完成)?作业|没有待完成的作业').hasMatch(html)) {
+        recognized = true;
+      }
+      assignments.addAll(parsed);
     }
-    return assignments;
+    return recognized ? assignments : null;
   }
 
   // ---------- Shared ----------
@@ -179,15 +269,17 @@ class ChaoxingLocalClient {
     Map<String, dynamic>? queryParameters,
     Map<String, String>? headers,
   }) async {
+    final generation = _sessionGeneration;
     try {
       final response = await _dio.get<T>(
         uri,
         queryParameters: queryParameters,
         options: Options(headers: _headers(headers)),
       );
+      if (generation != _sessionGeneration) return null;
       _rememberCookies(response);
       final status = response.statusCode ?? 0;
-      if (status >= 200 && status < 400) {
+      if (status >= 200 && status < 300) {
         return response;
       }
     } catch (_) {
@@ -229,8 +321,7 @@ class ChaoxingLocalClient {
     for (final assignment in assignments) {
       byId[assignment.id] = assignment;
     }
-    return byId.values.toList()
-      ..sort((a, b) => a.deadlineAt.compareTo(b.deadlineAt));
+    return byId.values.toList()..sort(Assignment.compareByTime);
   }
 
   String? _extractMessage(dynamic payload) {
@@ -264,7 +355,7 @@ class ChaoxingLocalClient {
 
   Future<_ChaoxingProfile> _completeLoginSession(dynamic payload) async {
     final redirectUrl = _extractLoginRedirectUrl(payload);
-    if (redirectUrl == null) {
+    if (redirectUrl == null || !_isChaoxingUrl(redirectUrl)) {
       return const _ChaoxingProfile();
     }
     final response = await _safeGet<dynamic>(
@@ -560,6 +651,15 @@ class ChaoxingLocalClient {
       return null;
     }
     return normalized;
+  }
+
+  bool _isChaoxingUrl(String value) {
+    final uri = Uri.tryParse(value);
+    return uri != null &&
+        uri.scheme == 'https' &&
+        uri.userInfo.isEmpty &&
+        uri.port == 443 &&
+        (uri.host == 'chaoxing.com' || uri.host.endsWith('.chaoxing.com'));
   }
 
   String _stripTags(String? html) {

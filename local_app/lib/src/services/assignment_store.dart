@@ -1,13 +1,17 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../local/chaoxing_assignment_parser.dart';
 import '../local/chaoxing_local_client.dart';
 import '../local/local_assignment_repository.dart';
+import '../local/timetable_cache.dart';
 import '../local/shuni_zuiling_local_client.dart';
 import '../models/assignment.dart';
+import '../models/assignment_agenda.dart';
+import '../models/timetable_week.dart';
 import 'local_notification_service.dart';
 import 'reminder_rule_store.dart';
 import 'secure_session_store.dart';
@@ -39,7 +43,7 @@ class AssignmentStore extends ChangeNotifier {
   final ReminderRuleStore reminderRuleStore;
 
   bool _authenticated = false;
-  bool _loading = false;
+  final _busyActions = <Object>{};
   bool _agreementAccepted = false;
   String? _error;
   String? _account;
@@ -51,15 +55,17 @@ class AssignmentStore extends ChangeNotifier {
   List<int> _reminderOffsetsMinutes = ReminderRuleStore.defaultOffsetsMinutes;
   int _autoSyncIntervalMinutes = defaultAutoSyncIntervalMinutes;
   final List<Assignment> _assignments = [];
+  var _agenda = AssignmentAgenda([]);
   final List<ShuniZuilingSchool> _shuniZuilingSchools = [];
   Timer? _autoSyncTimer;
   bool _autoSyncRunning = false;
   int _sessionGeneration = 0;
   Future<void>? _syncOperation;
-  Future<void>? _syncFinalization;
+  Future<void> _pendingWrite = Future.value();
+  Future<void>? _chaoxingRefresh;
 
   bool get isAuthenticated => _authenticated;
-  bool get isLoading => _loading;
+  bool get isLoading => _busyActions.isNotEmpty;
   bool get agreementAccepted => _agreementAccepted;
   String? get error => _error;
   String? get account {
@@ -102,9 +108,14 @@ class AssignmentStore extends ChangeNotifier {
   int get autoSyncIntervalMinutes => _autoSyncIntervalMinutes;
   List<int> get reminderOffsetsMinutes =>
       List.unmodifiable(_reminderOffsetsMinutes);
-  List<Assignment> get assignments => List.unmodifiable(_assignments);
-  List<Assignment> get visibleAssignments =>
-      _assignments.where((item) => !item.isCompleted).toList(growable: false);
+  List<Assignment> get assignments => _agenda.items;
+  List<Assignment> get visibleAssignments {
+    final now = DateTime.now();
+    return assignments
+        .where((item) => item.isVisibleAt(now))
+        .toList(growable: false);
+  }
+
   Map<String, dynamic>? get syncStatus => {
         'localOnly': true,
         'lastSyncedAt': _lastSyncAt?.toIso8601String(),
@@ -112,14 +123,7 @@ class AssignmentStore extends ChangeNotifier {
             DateTime.now().difference(_lastSyncAt!).inHours >= 24,
       };
 
-  Assignment? findAssignment(String assignmentId) {
-    for (final assignment in _assignments) {
-      if (assignment.id == assignmentId) {
-        return assignment;
-      }
-    }
-    return null;
-  }
+  Assignment? findAssignment(String assignmentId) => _agenda.byId[assignmentId];
 
   Future<void> restoreSession() async {
     _account = await sessionStore.readChaoxingAccount();
@@ -128,6 +132,10 @@ class AssignmentStore extends ChangeNotifier {
     _shuniZuilingAccount = await sessionStore.readShuniZuilingAccount();
     _shuniZuilingSchoolCode = await sessionStore.readShuniZuilingSchoolCode();
     _authenticated = _account != null || _shuniZuilingAccount != null;
+    if (!_authenticated) {
+      await repository.clear();
+      await TimetableCache.clear(await SharedPreferences.getInstance());
+    }
     _reminderOffsetsMinutes = await reminderRuleStore.loadOffsetsMinutes();
     _autoSyncIntervalMinutes = await _loadAutoSyncIntervalMinutes();
     _assignments
@@ -151,30 +159,43 @@ class AssignmentStore extends ChangeNotifier {
     }
     var loginSucceeded = false;
     await _run(() async {
+      final beforeLogin = _sessionGeneration;
+      final normalizedAccount = account.trim();
       final result = await chaoxingClient.login(
-        account: account,
+        account: normalizedAccount,
         password: password,
       );
+      if (beforeLogin != _sessionGeneration) return;
       if (!result.success) {
         throw StateError(result.message ?? '登录失败');
       }
-      await sessionStore.saveChaoxingAccount(
-        account: account,
-        password: password,
-        displayName: result.displayName,
-        avatarUrl: result.avatarUrl,
-      );
-      _account = account;
-      _chaoxingDisplayName = result.displayName;
-      _chaoxingAvatarUrl = result.avatarUrl;
-      _agreementAccepted = true;
-      _authenticated = true;
-      loginSucceeded = true;
-      _restartAutoSyncTimer();
+      final generation = _invalidateRequests();
+      await _writeLocal(() async {
+        if (generation != _sessionGeneration) return;
+        if (_account != null && _account != normalizedAccount) {
+          await _discardPlatform((id) =>
+              id.startsWith('cx:') || id.startsWith(Assignment.examListPrefix));
+          await TimetableCache.clear(await SharedPreferences.getInstance());
+        }
+        await sessionStore.saveChaoxingAccount(
+            account: normalizedAccount,
+            password: password,
+            displayName: result.displayName,
+            avatarUrl: result.avatarUrl);
+        if (generation != _sessionGeneration) return;
+        _account = normalizedAccount;
+        _chaoxingDisplayName = result.displayName;
+        _chaoxingAvatarUrl = result.avatarUrl;
+        _agreementAccepted = true;
+        _authenticated = true;
+        loginSucceeded = true;
+        _restartAutoSyncTimer();
+      });
+      if (!loginSucceeded || generation != _sessionGeneration) return;
       try {
-        await _syncAssignmentsBody();
+        await _syncAssignmentsBody(restoreChaoxingSession: false);
       } catch (error) {
-        _error = _friendlyError(error);
+        if (generation == _sessionGeneration) _error = _friendlyError(error);
       }
     });
     return loginSucceeded;
@@ -193,6 +214,7 @@ class AssignmentStore extends ChangeNotifier {
     }
     var loginSucceeded = false;
     await _run(() async {
+      final beforeLogin = _sessionGeneration;
       final normalizedAccount = schoolUserLocalId.trim();
       final normalizedSchoolCode = schoolCode.trim();
       final result = await shuniZuilingClient.login(
@@ -200,24 +222,35 @@ class AssignmentStore extends ChangeNotifier {
         password: password,
         schoolCode: normalizedSchoolCode,
       );
+      if (beforeLogin != _sessionGeneration) return;
       if (!result.success) {
         throw StateError(result.message ?? '数你最灵登录失败');
       }
-      await sessionStore.saveShuniZuilingAccount(
-        schoolUserLocalId: normalizedAccount,
-        password: password,
-        schoolCode: normalizedSchoolCode,
-      );
-      _shuniZuilingAccount = normalizedAccount;
-      _shuniZuilingSchoolCode = normalizedSchoolCode;
-      _agreementAccepted = true;
-      _authenticated = true;
-      loginSucceeded = true;
-      _restartAutoSyncTimer();
+      final generation = _invalidateRequests();
+      await _writeLocal(() async {
+        if (generation != _sessionGeneration) return;
+        if (_shuniZuilingAccount != null &&
+            (_shuniZuilingAccount != normalizedAccount ||
+                _shuniZuilingSchoolCode != normalizedSchoolCode)) {
+          await _discardPlatform((id) => id.startsWith('snzl:'));
+        }
+        await sessionStore.saveShuniZuilingAccount(
+            schoolUserLocalId: normalizedAccount,
+            password: password,
+            schoolCode: normalizedSchoolCode);
+        if (generation != _sessionGeneration) return;
+        _shuniZuilingAccount = normalizedAccount;
+        _shuniZuilingSchoolCode = normalizedSchoolCode;
+        _agreementAccepted = true;
+        _authenticated = true;
+        loginSucceeded = true;
+        _restartAutoSyncTimer();
+      });
+      if (!loginSucceeded || generation != _sessionGeneration) return;
       try {
         await _syncAssignmentsBody();
       } catch (error) {
-        _error = _friendlyError(error);
+        if (generation == _sessionGeneration) _error = _friendlyError(error);
       }
     });
     return loginSucceeded;
@@ -244,54 +277,101 @@ class AssignmentStore extends ChangeNotifier {
     });
   }
 
+  Future<TimetableWeek?> cachedTimetable({int? week}) async {
+    final prefs = await SharedPreferences.getInstance();
+    final owner = _account;
+    return owner == null ? null : TimetableCache.get(prefs, owner, week);
+  }
+
+  Future<TimetableWeek> syncTimetable({int? week}) async {
+    final owner = _account;
+    if (owner == null) throw StateError('请先绑定学习通账号');
+    final generation = _sessionGeneration;
+    void checkAccount() {
+      if (generation != _sessionGeneration || owner != _account) {
+        throw StateError('学习通账号已变更');
+      }
+    }
+
+    final hadSession = chaoxingClient.hasSession;
+    if (!hadSession) {
+      await _refreshChaoxingSession(generation);
+      checkAccount();
+    }
+    late final TimetableWeek snapshot;
+    try {
+      snapshot = await chaoxingClient.fetchTimetable(week: week);
+    } on StateError {
+      checkAccount();
+      if (!hadSession) rethrow;
+      await _refreshChaoxingSession(generation);
+      checkAccount();
+      snapshot = await chaoxingClient.fetchTimetable(week: week);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    checkAccount();
+    await TimetableCache.save(prefs, owner, snapshot, current: week == null);
+    return snapshot;
+  }
+
   Future<void> importAssignmentsFromHtml(String html) async {
-    await _run(() async {
-      final incoming = ChaoxingAssignmentParser.parseWorkHtml(
-        html,
-        fallbackCourseName: '学习通课程',
-        sourcePrefix: 'manual',
-        baseUri: Uri.parse('https://mooc1.chaoxing.com'),
-      );
-      final merged = await repository.mergeAndSave(incoming);
-      _assignments
-        ..clear()
-        ..addAll(merged);
-      _lastSyncAt = await repository.lastSyncAt();
-      await _afterAssignmentsChanged();
-    });
+    await _run(() => _writeLocal(() async {
+          final incoming = ChaoxingAssignmentParser.parseWorkHtml(
+            html,
+            fallbackCourseName: '学习通课程',
+            sourcePrefix: 'manual',
+            baseUri: Uri.parse('https://mooc1.chaoxing.com'),
+          );
+          if (incoming.isEmpty) throw StateError('未能识别导入的作业');
+          final importedIds = incoming.map((item) => item.id).toSet();
+          final merged = await repository.mergeAndSave([
+            ..._assignments.where((item) => !importedIds.contains(item.id)),
+            ...incoming,
+          ]);
+          _assignments
+            ..clear()
+            ..addAll(merged);
+          _lastSyncAt = await repository.lastSyncAt();
+          await _afterAssignmentsChanged();
+        }));
   }
 
   Future<void> refreshAssignments() async {
-    _assignments
-      ..clear()
-      ..addAll(await repository.loadAssignments());
-    _lastSyncAt = await repository.lastSyncAt();
-    await _afterAssignmentsChanged();
+    await _writeLocal(() async {
+      _assignments
+        ..clear()
+        ..addAll(await repository.loadAssignments());
+      _lastSyncAt = await repository.lastSyncAt();
+      await _afterAssignmentsChanged();
+    });
     notifyListeners();
   }
 
   Future<void> updateCompletion(String assignmentId, bool completed) async {
-    await _run(() async {
-      final updated = await repository.updateCompletion(
-        assignmentId,
-        completed,
-      );
-      _assignments
-        ..clear()
-        ..addAll(updated);
-      await _afterAssignmentsChanged();
-    });
+    await _run(() => _writeLocal(() async {
+          final updated = await repository.updateCompletion(
+            assignmentId,
+            completed,
+            linkedId: _agenda.linkedId[assignmentId],
+          );
+          _assignments
+            ..clear()
+            ..addAll(updated);
+          await _afterAssignmentsChanged();
+        }));
   }
 
   Future<void> saveReminderRule(List<int> offsetsMinutes) async {
-    final normalized = await reminderRuleStore.saveOffsetsMinutes(
-      offsetsMinutes,
-    );
-    _reminderOffsetsMinutes = normalized;
-    await notificationService.rescheduleAssignments(
-      _assignments,
-      offsetsMinutes: _reminderOffsetsMinutes,
-    );
+    await _writeLocal(() async {
+      final normalized = await reminderRuleStore.saveOffsetsMinutes(
+        offsetsMinutes,
+      );
+      _reminderOffsetsMinutes = normalized;
+      await notificationService.rescheduleAssignments(
+        assignments,
+        offsetsMinutes: _reminderOffsetsMinutes,
+      );
+    });
     notifyListeners();
   }
 
@@ -307,7 +387,7 @@ class AssignmentStore extends ChangeNotifier {
   Future<bool> runDueAutoSync({DateTime? now}) async {
     if (!_authenticated ||
         _autoSyncIntervalMinutes <= 0 ||
-        _loading ||
+        isLoading ||
         _autoSyncRunning) {
       return false;
     }
@@ -328,8 +408,24 @@ class AssignmentStore extends ChangeNotifier {
     }
   }
 
+  int _invalidateRequests() {
+    _syncOperation = null;
+    _chaoxingRefresh = null;
+    return ++_sessionGeneration;
+  }
+
+  Future<void> _discardPlatform(bool Function(String) belongsToPlatform) async {
+    await repository.removePlatform(belongsToPlatform);
+    _assignments.removeWhere((item) => belongsToPlatform(item.id));
+    _lastSyncAt = null;
+    await _afterAssignmentsChanged();
+  }
+
   Future<void> logout() async {
-    _sessionGeneration += 1;
+    _invalidateRequests();
+    _busyActions.clear();
+    chaoxingClient.clearSession();
+    shuniZuilingClient.clearSession();
     _authenticated = false;
     _account = null;
     _chaoxingDisplayName = null;
@@ -338,24 +434,22 @@ class AssignmentStore extends ChangeNotifier {
     _shuniZuilingSchoolCode = null;
     _error = null;
     _assignments.clear();
+    _agenda = AssignmentAgenda([]);
     _lastSyncAt = null;
     _reminderOffsetsMinutes = ReminderRuleStore.defaultOffsetsMinutes;
     _restartAutoSyncTimer();
 
-    final syncFinalization = _syncFinalization;
-    if (syncFinalization != null) {
-      try {
-        await syncFinalization;
-      } catch (_) {}
-    }
-    await sessionStore.clear();
-    await repository.clear();
-    await reminderRuleStore.clear();
-    await notificationService.rescheduleAssignments(
-      const <Assignment>[],
-      offsetsMinutes: _reminderOffsetsMinutes,
-    );
-    await widgetSnapshotService.saveSnapshot([]);
+    await _writeLocal(() async {
+      await sessionStore.clear();
+      await repository.clear();
+      await TimetableCache.clear(await SharedPreferences.getInstance());
+      await reminderRuleStore.clear();
+      await notificationService.rescheduleAssignments(
+        const <Assignment>[],
+        offsetsMinutes: _reminderOffsetsMinutes,
+      );
+      await widgetSnapshotService.saveSnapshot([]);
+    });
     notifyListeners();
   }
 
@@ -364,41 +458,35 @@ class AssignmentStore extends ChangeNotifier {
     _assignments
       ..clear()
       ..addAll(assignments);
+    _agenda = AssignmentAgenda(_assignments);
   }
 
   Future<void> _afterAssignmentsChanged() async {
+    _agenda = AssignmentAgenda(_assignments);
     await notificationService.rescheduleAssignments(
-      _assignments,
+      assignments,
       offsetsMinutes: _reminderOffsetsMinutes,
     );
-    await widgetSnapshotService.saveAssignments(_assignments);
+    await widgetSnapshotService.saveAssignments(assignments);
   }
 
-  Future<void> _syncAssignmentsBody({bool refreshSession = true}) {
-    final operationGeneration = _sessionGeneration;
+  Future<void> _syncAssignmentsBody({bool restoreChaoxingSession = true}) {
+    final current = _syncOperation;
+    if (current != null) return current;
     late Future<void> operation;
     operation = _performSyncAssignmentsBody(
-      refreshSession: refreshSession,
-    ).whenComplete(() async {
+      restoreChaoxingSession: restoreChaoxingSession,
+    ).whenComplete(() {
       if (identical(_syncOperation, operation)) {
         _syncOperation = null;
-      }
-      if (operationGeneration != _sessionGeneration && !_authenticated) {
-        await Future.wait<void>([
-          repository.clear(),
-          notificationService.rescheduleAssignments(
-            const <Assignment>[],
-            offsetsMinutes: _reminderOffsetsMinutes,
-          ),
-          widgetSnapshotService.saveSnapshot(const []),
-        ]);
       }
     });
     _syncOperation = operation;
     return operation;
   }
 
-  Future<void> _performSyncAssignmentsBody({bool refreshSession = true}) async {
+  Future<void> _performSyncAssignmentsBody(
+      {required bool restoreChaoxingSession}) async {
     final sessionGeneration = _sessionGeneration;
     final incoming = <Assignment>[];
     final failedPrefixes = <String>{};
@@ -406,9 +494,7 @@ class AssignmentStore extends ChangeNotifier {
     final sources = <_AssignmentSyncSource>[];
     var successfulSourceCount = 0;
     if (_account != null) {
-      final hasDisplayName = _chaoxingDisplayName?.trim().isNotEmpty ?? false;
-      final hasAvatarUrl = _chaoxingAvatarUrl?.trim().isNotEmpty ?? false;
-      if (refreshSession && (!hasDisplayName || !hasAvatarUrl)) {
+      if (restoreChaoxingSession && !chaoxingClient.hasSession) {
         try {
           await _refreshChaoxingSession(sessionGeneration);
         } catch (_) {
@@ -419,9 +505,24 @@ class AssignmentStore extends ChangeNotifier {
         _AssignmentSyncSource(
           prefix: 'cx:',
           refresh: () => _refreshChaoxingSession(sessionGeneration),
-          fetch: chaoxingClient.fetchAssignments,
+          fetch: () async {
+            try {
+              return await chaoxingClient.fetchAssignments();
+            } on PartialChaoxingAssignments catch (partial) {
+              final cached = _assignments.where(partial.keeps).toList();
+              if (partial.failedCourses.isNotEmpty || cached.isNotEmpty) {
+                errors.add(StateError('部分学习通课程暂不可用'));
+              }
+              return [...cached, ...partial.items];
+            }
+          },
         ),
       );
+      sources.add(_AssignmentSyncSource(
+        prefix: Assignment.examListPrefix,
+        refresh: () => _refreshChaoxingSession(sessionGeneration),
+        fetch: chaoxingClient.fetchExamList,
+      ));
     }
     final shuniStudentId = _shuniZuilingStudentId;
     if (shuniStudentId != null) {
@@ -436,22 +537,13 @@ class AssignmentStore extends ChangeNotifier {
       );
     }
     for (final source in sources) {
+      if (sessionGeneration != _sessionGeneration) return;
       try {
-        // Try fetching with existing session first (fast path)
-        incoming.addAll(await source.fetch());
+        incoming.addAll(await _fetchSource(source, sessionGeneration));
         successfulSourceCount += 1;
-      } catch (_) {
-        // Fetch failed; refresh session and retry once
-        try {
-          if (refreshSession) {
-            await source.refresh();
-          }
-          incoming.addAll(await source.fetch());
-          successfulSourceCount += 1;
-        } catch (error) {
-          failedPrefixes.add(source.prefix);
-          errors.add(error);
-        }
+      } catch (error) {
+        failedPrefixes.add(source.prefix);
+        errors.add(error);
       }
     }
     if (sessionGeneration != _sessionGeneration) {
@@ -463,37 +555,49 @@ class AssignmentStore extends ChangeNotifier {
     if (sources.isEmpty) {
       throw StateError('没有获取到作业。学习通或数你最灵当前可能没有未完成作业，或学校接口暂时不可用。');
     }
-    final mergeInput = <Assignment>[
-      ...incoming,
-      if (failedPrefixes.isNotEmpty)
-        ..._assignments.where(
-          (assignment) => failedPrefixes.any(assignment.id.startsWith),
-        ),
-    ];
-    final finalization = _finalizeAssignmentSync(
-      sessionGeneration: sessionGeneration,
-      mergeInput: mergeInput,
-      errors: errors,
-    );
-    _syncFinalization = finalization;
+    await _writeLocal(() => _finalizeAssignmentSync(
+          sessionGeneration: sessionGeneration,
+          incoming: incoming,
+          failedPrefixes: failedPrefixes,
+          partial: errors.isNotEmpty,
+        ));
+  }
+
+  Future<List<Assignment>> _fetchSource(
+      _AssignmentSyncSource source, int generation) async {
     try {
-      await finalization;
-    } finally {
-      if (identical(_syncFinalization, finalization)) {
-        _syncFinalization = null;
+      return await source.fetch();
+    } on FormatException {
+      rethrow;
+    } on DioException catch (error) {
+      if (error.response?.statusCode != 401 &&
+          error.response?.statusCode != 403) {
+        rethrow;
       }
+    } on StateError {
+      // Expired platform sessions can also be reported as application errors.
     }
+    if (generation != _sessionGeneration) return [];
+    await source.refresh();
+    if (generation != _sessionGeneration) return [];
+    return source.fetch();
   }
 
   Future<void> _finalizeAssignmentSync({
     required int sessionGeneration,
-    required List<Assignment> mergeInput,
-    required List<Object> errors,
+    required List<Assignment> incoming,
+    required Set<String> failedPrefixes,
+    required bool partial,
   }) async {
     if (sessionGeneration != _sessionGeneration) {
       return;
     }
-    final merged = await repository.mergeAndSave(mergeInput);
+    final merged = await repository.mergeAndSave([
+      ..._assignments.where((item) =>
+          item.id.startsWith('cx:manual:') ||
+          failedPrefixes.any(item.id.startsWith)),
+      ...incoming,
+    ]);
     if (sessionGeneration != _sessionGeneration) {
       return;
     }
@@ -509,15 +613,34 @@ class AssignmentStore extends ChangeNotifier {
     if (sessionGeneration != _sessionGeneration) {
       return;
     }
-    if (errors.isNotEmpty) {
-      _error = '部分平台同步失败，已保留未同步平台的旧作业。';
+    if (partial) {
+      final names = [
+        if (failedPrefixes.contains('cx:')) '学习通课程活动和作业',
+        if (failedPrefixes.contains(Assignment.examListPrefix)) '学习通考试列表',
+        if (failedPrefixes.contains('snzl:')) '数你最灵作业',
+        if (failedPrefixes.isEmpty) '部分学习通课程',
+      ];
+      _error = '部分平台同步失败（${names.join('、')}），已保留对应的本地记录。';
     }
   }
 
-  Future<void> _refreshChaoxingSession(int sessionGeneration) async {
+  Future<void> _refreshChaoxingSession(int sessionGeneration) {
+    if (sessionGeneration != _sessionGeneration) return Future.value();
+    final current = _chaoxingRefresh;
+    if (current != null) return current;
+    late Future<void> operation;
+    operation = _performChaoxingRefresh(sessionGeneration).whenComplete(() {
+      if (identical(_chaoxingRefresh, operation)) _chaoxingRefresh = null;
+    });
+    _chaoxingRefresh = operation;
+    return operation;
+  }
+
+  Future<void> _performChaoxingRefresh(int sessionGeneration) async {
     final account = _account ?? await sessionStore.readChaoxingAccount();
     final password = await sessionStore.readChaoxingPassword();
-    if (account == null ||
+    if (sessionGeneration != _sessionGeneration ||
+        account == null ||
         account.trim().isEmpty ||
         password == null ||
         password.isEmpty) {
@@ -541,18 +664,17 @@ class AssignmentStore extends ChangeNotifier {
       final avatarUrl = result.avatarUrl ??
           _chaoxingAvatarUrl ??
           await sessionStore.readChaoxingAvatarUrl();
-      await sessionStore.saveChaoxingAccount(
-        account: account,
-        password: password,
-        displayName: displayName,
-        avatarUrl: avatarUrl,
-      );
-      if (sessionGeneration != _sessionGeneration) {
-        await sessionStore.clear();
-        return;
-      }
-      _chaoxingDisplayName = displayName;
-      _chaoxingAvatarUrl = avatarUrl;
+      await _writeLocal(() async {
+        if (sessionGeneration != _sessionGeneration) return;
+        await sessionStore.saveChaoxingAccount(
+            account: account,
+            password: password,
+            displayName: displayName,
+            avatarUrl: avatarUrl);
+        if (sessionGeneration != _sessionGeneration) return;
+        _chaoxingDisplayName = displayName;
+        _chaoxingAvatarUrl = avatarUrl;
+      });
     }
   }
 
@@ -562,7 +684,8 @@ class AssignmentStore extends ChangeNotifier {
     final password = await sessionStore.readShuniZuilingPassword();
     final schoolCode = _shuniZuilingSchoolCode ??
         await sessionStore.readShuniZuilingSchoolCode();
-    if (account == null ||
+    if (sessionGeneration != _sessionGeneration ||
+        account == null ||
         account.trim().isEmpty ||
         password == null ||
         password.isEmpty ||
@@ -618,9 +741,6 @@ class AssignmentStore extends ChangeNotifier {
     if (minutes <= 0) {
       return 0;
     }
-    if (minutes < 1) {
-      return 1;
-    }
     if (minutes > 1440) {
       return 1440;
     }
@@ -628,17 +748,27 @@ class AssignmentStore extends ChangeNotifier {
   }
 
   Future<void> _run(Future<void> Function() action) async {
-    _loading = true;
+    final token = Object();
+    _busyActions.add(token);
     _error = null;
     notifyListeners();
     try {
       await action();
     } catch (error) {
-      _error = _friendlyError(error);
+      if (_busyActions.contains(token)) _error = _friendlyError(error);
     } finally {
-      _loading = false;
+      _busyActions.remove(token);
       notifyListeners();
     }
+  }
+
+  // Serialize local commits, including their notification and widget updates.
+  // Network requests stay outside the queue so sign-out can invalidate them immediately.
+  Future<void> _writeLocal(Future<void> Function() action) {
+    final write = _pendingWrite.then((_) => action());
+    _pendingWrite =
+        write.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return write;
   }
 
   String _friendlyError(Object error) {
@@ -656,7 +786,7 @@ class AssignmentStore extends ChangeNotifier {
       return '登录失败，请检查账号和密码。';
     }
     if (raw.contains('同步失败')) {
-      return '登录成功，但作业刷新暂时失败。你可以稍后在同步页重新刷新。';
+      return '平台数据同步失败，请稍后在同步页重试。';
     }
     return raw.isEmpty ? '操作没有完成，请稍后再试。' : raw;
   }
