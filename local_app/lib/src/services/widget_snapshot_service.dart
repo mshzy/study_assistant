@@ -27,7 +27,6 @@ class WidgetSnapshotService {
     final items = assignments
         .where((assignment) =>
             assignment.deadlineAt != null && assignment.isVisibleAt(now))
-        .take(6)
         .map(
           (assignment) => WidgetSnapshotItem(
             assignmentId: assignment.id,
@@ -36,6 +35,7 @@ class WidgetSnapshotService {
                 : assignment.title,
             courseName: assignment.courseName,
             deadlineAt: assignment.deadlineAt!,
+            visibleUntilMillis: assignment.visibleUntil?.millisecondsSinceEpoch,
             remainingText: _remainingText(assignment, now),
             elapsedText: assignment.examStartsAt == null ? '已截止' : '已开考',
             urgencyLevel: _urgencyLevel(assignment.deadlineAt!, now),

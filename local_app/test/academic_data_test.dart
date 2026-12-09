@@ -9,6 +9,7 @@ import 'package:study_assistant_mobile/src/local/chaoxing_exam_parser.dart';
 import 'package:study_assistant_mobile/src/local/chaoxing_local_client.dart';
 import 'package:study_assistant_mobile/src/local/chaoxing_timetable_parser.dart';
 import 'package:study_assistant_mobile/src/local/local_assignment_repository.dart';
+import 'package:study_assistant_mobile/src/local/shuni_zuiling_assignment_parser.dart';
 import 'package:study_assistant_mobile/src/local/timetable_cache.dart';
 import 'package:study_assistant_mobile/src/models/assignment.dart';
 
@@ -52,6 +53,51 @@ Map<String, dynamic> timetableData({String term = 'autumn'}) => {
     };
 
 void main() {
+  test(
+      'platform closure beats pending status even if a deadline is missing or later',
+      () {
+    final now = DateTime(2026, 12, 9, 9);
+    final html = ChaoxingAssignmentParser.parseWorkHtml('''
+      <li class="work-item" data-id="closed"><p>实验作业</p><span class="status">未提交</span><span class="fr">作业已截止</span></li>
+      <li class="work-item" data-id="open"><p>作业二</p><span class="status">未提交</span><p class="desc">分析已截止的项目。</p></li>
+    ''',
+        fallbackCourseName: '实验',
+        sourcePrefix: 'default',
+        baseUri: Uri.parse('https://mooc1.chaoxing.com'),
+        now: now);
+    expect(html.first.deadlineAt, isNull);
+    expect(html.first.isVisibleAt(now), isFalse);
+    expect(html.last.isVisibleAt(now), isTrue);
+    final activity = ChaoxingApiParser.parseActivityAssignments({
+      'activeList': [
+        {
+          'activeType': 47,
+          'id': 'a',
+          'name': '实验作业',
+          'statusName': '已截止',
+          'state': '未提交'
+        }
+      ],
+    }, course, now: now)
+        .single;
+    final shuni = ShuniZuilingAssignmentParser.parseJson({
+      'list': [
+        {
+          'id': 'b',
+          'title': '实验作业',
+          'endTime': '2026-12-20 09:00:00',
+          'submission_status': 'not_submitted',
+          'statusName': '已结束'
+        }
+      ],
+    }, now: now)
+        .single;
+    for (final item in [html.first, activity, shuni]) {
+      expect(item.isCompleted, isFalse);
+      expect(item.isVisibleAt(now), isFalse);
+    }
+  });
+
   test(
       'nested homework list retains separate cards with single-quoted attributes',
       () {

@@ -106,9 +106,10 @@ class LocalNotificationService {
     int offset,
   ) async {
     final time = assignment.deadlineAt;
-    if (time == null || assignment.examHasEnded(DateTime.now())) return;
+    final now = DateTime.now();
+    if (time == null || !assignment.isVisibleAt(now)) return;
     final notifyAt = time.subtract(Duration(minutes: offset));
-    if (notifyAt.difference(DateTime.now()).isNegative) {
+    if (!notifyAt.isAfter(now)) {
       return;
     }
     await _zonedSchedule(

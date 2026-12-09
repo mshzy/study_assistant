@@ -19,13 +19,31 @@ struct AssignmentSnapshotItem: Codable, Identifiable {
     let urgencyLevel: String
     let deepLinkUrl: String
     var elapsedText: String? = nil
+    var visibleUntilMillis: Int64? = nil
 
     var id: String { assignmentId }
 
     var deadlineDate: Date? {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: deadlineAt) ?? ISO8601DateFormatter().date(from: deadlineAt)
+        if let instant = formatter.date(from: deadlineAt) ?? ISO8601DateFormatter().date(from: deadlineAt) {
+            return instant
+        }
+        // Pre-UTC widget snapshots used Dart's local ISO date without a time zone.
+        let local = DateFormatter()
+        local.locale = Locale(identifier: "en_US_POSIX")
+        local.timeZone = .current
+        local.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS"
+        return local.date(from: deadlineAt)
+    }
+
+    var visibleUntil: Date? {
+        if let visibleUntilMillis {
+            return Date(timeIntervalSince1970: Double(visibleUntilMillis) / 1000)
+        }
+        // Legacy snapshots record the start for some exams, not their end.
+        if assignmentId.hasPrefix("cx:exam:") || assignmentId.hasPrefix("cx-exam:") { return nil }
+        return deadlineDate
     }
 
     var remainingTextNow: String {
@@ -63,13 +81,25 @@ struct AssignmentProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (AssignmentEntry) -> Void) {
-        completion(AssignmentEntry(date: Date(), items: loadItems()))
+        completion(entry(at: Date(), from: loadItems()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<AssignmentEntry>) -> Void) {
-        let entry = AssignmentEntry(date: Date(), items: loadItems())
-        let next = Calendar.current.date(byAdding: .minute, value: 30, to: Date()) ?? Date().addingTimeInterval(1800)
-        completion(Timeline(entries: [entry], policy: .after(next)))
+        let items = loadItems()
+        let now = Date()
+        let next = now.addingTimeInterval(1800)
+        let deadlines = Set(items.compactMap { $0.visibleUntil }.filter { $0 > now }).sorted()
+        // Include the first cutoff after the requested reload in case WidgetKit defers it.
+        var dates = [now] + deadlines.prefix { $0 <= next }
+        if let later = deadlines.first(where: { $0 > next }) {
+            dates.append(later)
+        }
+        completion(Timeline(entries: dates.map { entry(at: $0, from: items) }, policy: .after(next)))
+    }
+
+    private func entry(at date: Date, from items: [AssignmentSnapshotItem]) -> AssignmentEntry {
+        let pending = items.lazy.filter { item in item.visibleUntil.map { $0 > date } ?? true }
+        return AssignmentEntry(date: date, items: Array(pending.prefix(6)))
     }
 
     private func loadItems() -> [AssignmentSnapshotItem] {

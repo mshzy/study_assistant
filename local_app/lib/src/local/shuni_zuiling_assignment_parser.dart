@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../models/assignment.dart';
+import 'homework_status.dart';
 
 class ShuniZuilingAssignmentParser {
   static List<Assignment> parseJson(
@@ -301,7 +302,7 @@ class ShuniZuilingAssignmentParser {
       title: title,
       deadlineAt: deadline,
       requirementsText: _extractHtmlRequirement(block, cleanText),
-      status: _inferStatusFromText(cleanText),
+      status: homeworkStatusFromHtml(_inferStatusFromText(cleanText), block),
       submitUrl: _resolveUrl(sourceUrl, baseUri),
       lastSyncedAt: now,
     );
@@ -375,10 +376,16 @@ class ShuniZuilingAssignmentParser {
       'submitStatus',
       'submission_status',
     ]);
+    final statusLabels = [
+      _firstString(item, const ['statusName', 'stateName', 'statusText']),
+      _firstString(item, const ['status', 'state']),
+    ];
+    final pending =
+        homeworkStatus('pending', [submissionStatus, ...statusLabels]);
     if (submissionStatus != null) {
       switch (submissionStatus) {
         case 'not_submitted':
-          return 'pending';
+          return pending;
         case 'submitted':
         case 'graded':
         case 'completed':
@@ -389,7 +396,7 @@ class ShuniZuilingAssignmentParser {
         return 'submitted';
       }
       if (RegExp(r'(未提交|未完成|待完成|未开始)').hasMatch(submissionStatus)) {
-        return 'pending';
+        return pending;
       }
     }
 
@@ -398,14 +405,9 @@ class ShuniZuilingAssignmentParser {
       return 'submitted';
     }
 
-    final text = [
-      _firstString(item, const ['statusName', 'stateName', 'statusText']),
-      _firstString(item, const [
-        'status',
-        'state',
-      ]),
-    ].whereType<String>().join(' ');
-    return _inferStatusFromText(text);
+    final inferred =
+        _inferStatusFromText(statusLabels.whereType<String>().join(' '));
+    return inferred == 'pending' ? pending : inferred;
   }
 
   static String _inferStatusFromText(String text) {

@@ -31,6 +31,7 @@ class AssignmentStore extends ChangeNotifier {
     ShuniZuilingLocalClient? shuniZuilingClient,
     ReminderRuleStore? reminderRuleStore,
     ProfileAvatarCache? profileAvatar,
+    this.now = DateTime.now,
   })  : repository = repository ?? LocalAssignmentRepository(),
         chaoxingClient = chaoxingClient ?? ChaoxingLocalClient(),
         shuniZuilingClient = shuniZuilingClient ?? ShuniZuilingLocalClient(),
@@ -45,6 +46,7 @@ class AssignmentStore extends ChangeNotifier {
   final ShuniZuilingLocalClient shuniZuilingClient;
   final ReminderRuleStore reminderRuleStore;
   final ProfileAvatarCache profileAvatar;
+  final DateTime Function() now;
 
   bool _authenticated = false;
   final _busyActions = <Object>{};
@@ -62,6 +64,7 @@ class AssignmentStore extends ChangeNotifier {
   var _agenda = AssignmentAgenda([]);
   final List<ShuniZuilingSchool> _shuniZuilingSchools = [];
   Timer? _autoSyncTimer;
+  Timer? _deadlineTimer;
   bool _autoSyncRunning = false;
   int _sessionGeneration = 0;
   Future<void>? _syncOperation;
@@ -115,12 +118,10 @@ class AssignmentStore extends ChangeNotifier {
   List<int> get reminderOffsetsMinutes =>
       List.unmodifiable(_reminderOffsetsMinutes);
   List<Assignment> get assignments => _agenda.items;
-  List<Assignment> get visibleAssignments {
-    final now = DateTime.now();
-    return assignments
-        .where((item) => item.isVisibleAt(now))
-        .toList(growable: false);
-  }
+  List<Assignment> get visibleAssignments => visibleAssignmentsAt(now());
+  List<Assignment> visibleAssignmentsAt(DateTime time) => assignments
+      .where((item) => item.isVisibleAt(time))
+      .toList(growable: false);
 
   Map<String, dynamic>? get syncStatus => {
         'localOnly': true,
@@ -451,6 +452,7 @@ class AssignmentStore extends ChangeNotifier {
     _error = null;
     _assignments.clear();
     _agenda = AssignmentAgenda([]);
+    _deadlineTimer?.cancel();
     _lastSyncAt = null;
     _reminderOffsetsMinutes = ReminderRuleStore.defaultOffsetsMinutes;
     _restartAutoSyncTimer();
@@ -476,10 +478,12 @@ class AssignmentStore extends ChangeNotifier {
       ..clear()
       ..addAll(assignments);
     _agenda = AssignmentAgenda(_assignments);
+    _scheduleNextDeadline();
   }
 
   Future<void> _afterAssignmentsChanged() async {
     _agenda = AssignmentAgenda(_assignments);
+    _scheduleNextDeadline();
     await notificationService.rescheduleAssignments(
       assignments,
       offsetsMinutes: _reminderOffsetsMinutes,
@@ -500,6 +504,45 @@ class AssignmentStore extends ChangeNotifier {
     });
     _syncOperation = operation;
     return operation;
+  }
+
+  // A single timer updates all open agenda views, even with auto-sync disabled.
+  @override
+  void addListener(VoidCallback listener) {
+    final first = !hasListeners;
+    super.addListener(listener);
+    if (first) _scheduleNextDeadline();
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (!hasListeners) _deadlineTimer?.cancel();
+  }
+
+  void refreshAgendaTime() {
+    _scheduleNextDeadline();
+    notifyListeners();
+  }
+
+  void _scheduleNextDeadline() {
+    _deadlineTimer?.cancel();
+    if (!hasListeners) return;
+    final current = now();
+    DateTime? next;
+    for (final item in assignments) {
+      final end = item.visibleUntil;
+      if (end != null &&
+          item.isVisibleAt(current) &&
+          (next == null || end.isBefore(next))) {
+        next = end;
+      }
+    }
+    if (next == null) return;
+    // Timer resolution is milliseconds. Round up so the boundary has passed.
+    final micros = next.difference(current).inMicroseconds;
+    _deadlineTimer = Timer(
+        Duration(milliseconds: (micros + 999) ~/ 1000), refreshAgendaTime);
   }
 
   Future<void> _performSyncAssignmentsBody(
@@ -811,6 +854,7 @@ class AssignmentStore extends ChangeNotifier {
 
   @override
   void dispose() {
+    _deadlineTimer?.cancel();
     _autoSyncTimer?.cancel();
     profileAvatar.dispose();
     super.dispose();

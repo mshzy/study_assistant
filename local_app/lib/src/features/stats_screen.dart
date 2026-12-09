@@ -16,10 +16,12 @@ class StatsScreen extends StatelessWidget {
       animation: store,
       builder: (context, _) {
         final homework = store.assignments.where((item) => !item.isExam);
-        final visible = homework.where((item) => !item.isCompleted).toList();
+        final now = store.now();
+        final visible =
+            homework.where((item) => item.isVisibleAt(now)).toList();
         final total = homework.length;
-        final completed = math.max(total - visible.length, 0);
-        final overdue = visible.where((item) => item.isOverdue).length;
+        final completed = homework.where((item) => item.isCompleted).length;
+        final overdue = total - visible.length - completed;
         final percent = total == 0 ? 0.0 : completed / total;
         final byCourse = _courseCounts(visible);
         return ListView(

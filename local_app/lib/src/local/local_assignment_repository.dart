@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/assignment.dart';
+import 'homework_status.dart';
 
 class LocalAssignmentRepository {
   static const _assignmentsKey = 'local_assignments';
@@ -153,6 +154,23 @@ class LocalAssignmentRepository {
         try {
           final json = row as Map<String, dynamic>;
           var item = Assignment.fromJson(json);
+          // v1.2.1 could save undated Chaoxing HTML cards as pending while
+          // retaining the platform's closed label in the flattened card text.
+          if (item.status == 'pending' &&
+              item.deadlineAt == null &&
+              (item.id.startsWith('cx:default:') ||
+                  item.id.startsWith('cx:manual:')) &&
+              item.requirementsText.startsWith('${item.title} ')) {
+            final metadata =
+                item.requirementsText.substring(item.title.length).trim();
+            final label =
+                ' $metadata '.replaceFirst(' ${item.courseName} ', ' ').trim();
+            final status = homeworkStatus(item.status, [label]);
+            if (status != item.status) {
+              item = item.copyWith(status: status);
+              repair = true;
+            }
+          }
           // Older builds marked exams completed at exactly their scheduled start.
           if (item.isExam &&
               !json.containsKey('examStartsAt') &&
@@ -219,10 +237,12 @@ class LocalAssignmentRepository {
   }
 
   static String _statusFor(Assignment assignment) {
+    if (assignment.status == 'ended') return 'ended';
     if (assignment.isExam) {
-      return assignment.status == 'ended' ? 'ended' : 'pending';
+      return 'pending';
     }
-    return assignment.deadlineAt?.isBefore(DateTime.now()) == true
+    return assignment.status == 'overdue' ||
+            assignment.deadlineAt?.isAfter(DateTime.now()) == false
         ? 'overdue'
         : 'pending';
   }

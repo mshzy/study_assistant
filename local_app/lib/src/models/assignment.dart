@@ -34,18 +34,23 @@ class Assignment {
     return examEndsAt != null ? '考试截止' : '考试时间';
   }
 
-  bool examHasEnded(DateTime now) {
-    if (!isExam) return false;
-    if (status == 'ended') return true;
-    final end = examEndsAt;
-    if (end != null) return !now.isBefore(end);
+  /// The exclusive end of this item's time on the pending agenda.
+  DateTime? get visibleUntil {
+    if (!isExam) return deadlineAt;
+    if (examEndsAt != null) return examEndsAt;
     // With only a start time, keep the exam on the agenda for that day.
-    final date = deadlineAt;
-    return date != null &&
-        !now.isBefore(DateTime(date.year, date.month, date.day + 1));
+    final date = deadlineAt?.toLocal();
+    return date == null ? null : DateTime(date.year, date.month, date.day + 1);
   }
 
-  bool isVisibleAt(DateTime now) => !isCompleted && !examHasEnded(now);
+  bool _hasEndedAt(DateTime now) =>
+      status == 'ended' ||
+      (!isExam && status == 'overdue') ||
+      (visibleUntil?.isAfter(now) == false);
+
+  bool examHasEnded(DateTime now) => isExam && _hasEndedAt(now);
+
+  bool isVisibleAt(DateTime now) => !isCompleted && !_hasEndedAt(now);
 
   static int compareByTime(Assignment a, Assignment b) {
     final first = a.deadlineAt;
@@ -124,10 +129,7 @@ class Assignment {
   bool get isCompleted =>
       status == 'completed' || status == 'submitted' || status == 'reviewing';
 
-  bool get isOverdue =>
-      !isExam &&
-      !isCompleted &&
-      (deadlineAt?.isBefore(DateTime.now()) ?? false);
+  bool get isOverdue => !isExam && !isCompleted && _hasEndedAt(DateTime.now());
 
   /// 从学习通返回的状态文本推断内部状态
   static String statusFromChaoxing(String? statusName, String? stateText) {

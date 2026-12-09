@@ -199,6 +199,7 @@ class _StudyAssistantAppState extends State<StudyAssistantApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      assignmentStore.refreshAgendaTime();
       unawaited(assignmentStore.loadProfileAvatar());
       assignmentStore.runDueAutoSync();
     }

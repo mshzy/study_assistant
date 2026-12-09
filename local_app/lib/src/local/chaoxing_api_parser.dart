@@ -1,4 +1,5 @@
 import '../models/assignment.dart';
+import 'homework_status.dart';
 
 class ChaoxingCourseRef {
   const ChaoxingCourseRef({
@@ -116,6 +117,9 @@ class ChaoxingApiParser {
         continue;
       }
 
+      final statusName =
+          _stringValue(activity['statusName'] ?? activity['stateName']);
+      final state = _stringValue(activity['status'] ?? activity['state']);
       assignments.add(
         Assignment(
           id: 'cx:activity:$id',
@@ -128,10 +132,9 @@ class ChaoxingApiParser {
                     activity['remark'],
               ) ??
               title,
-          status: Assignment.statusFromChaoxing(
-            _stringValue(activity['statusName'] ?? activity['stateName']),
-            _stringValue(activity['status'] ?? activity['state']),
-          ),
+          status: homeworkStatus(
+              Assignment.statusFromChaoxing(statusName, state),
+              [statusName, state]),
           submitUrl: _activityUrl(course, id),
           lastSyncedAt: parsedAt,
         ),

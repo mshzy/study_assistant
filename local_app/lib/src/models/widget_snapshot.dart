@@ -8,6 +8,7 @@ class WidgetSnapshotItem {
     required this.urgencyLevel,
     required this.deepLinkUrl,
     this.elapsedText = '已截止',
+    this.visibleUntilMillis,
   });
 
   final String assignmentId;
@@ -18,6 +19,7 @@ class WidgetSnapshotItem {
   final String urgencyLevel;
   final String deepLinkUrl;
   final String elapsedText;
+  final int? visibleUntilMillis;
 
   factory WidgetSnapshotItem.fromJson(Map<String, dynamic> json) {
     return WidgetSnapshotItem(
@@ -29,6 +31,7 @@ class WidgetSnapshotItem {
       urgencyLevel: json['urgencyLevel'] as String,
       deepLinkUrl: json['deepLinkUrl'] as String,
       elapsedText: json['elapsedText'] as String? ?? '已截止',
+      visibleUntilMillis: json['visibleUntilMillis'] as int?,
     );
   }
 
@@ -42,5 +45,7 @@ class WidgetSnapshotItem {
         'urgencyLevel': urgencyLevel,
         'deepLinkUrl': deepLinkUrl,
         'elapsedText': elapsedText,
+        if (visibleUntilMillis != null)
+          'visibleUntilMillis': visibleUntilMillis,
       };
 }

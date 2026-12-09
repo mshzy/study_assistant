@@ -8,6 +8,8 @@ import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:study_assistant_mobile/main.dart';
 import 'package:study_assistant_mobile/src/features/assignment_list_screen.dart';
+import 'package:study_assistant_mobile/src/features/calendar_screen.dart';
+import 'package:study_assistant_mobile/src/features/stats_screen.dart';
 import 'package:study_assistant_mobile/src/features/exam_screen.dart';
 import 'package:study_assistant_mobile/src/features/timetable_screen.dart';
 import 'package:study_assistant_mobile/src/local/chaoxing_local_client.dart';
@@ -24,6 +26,7 @@ void main() {
   late _Feeds feeds;
   late _Notifications notifications;
   late AssignmentStore store;
+  late DateTime Function() agendaNow;
   setUpAll(() => initializeDateFormatting('zh_CN'));
   setUp(() async {
     SharedPreferences.setMockInitialValues({'auto_sync_interval_minutes': 0});
@@ -31,7 +34,9 @@ void main() {
         {'chaoxingAccount': 'a', 'chaoxingPassword': 'test'});
     feeds = _Feeds();
     notifications = _Notifications();
+    agendaNow = DateTime.now;
     store = AssignmentStore(
+        now: () => agendaNow(),
         sessionStore: SecureSessionStore(),
         notificationService: notifications,
         widgetSnapshotService: _WidgetSnapshot(),
@@ -41,13 +46,14 @@ void main() {
   tearDown(() => store.dispose());
 
   testWidgets(
-      'home shows all of today’s items with actual times and groups future work separately',
+      'home shows the remaining items today and groups later work separately',
       (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(800, 2200);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final now = DateTime.now();
+    final now = DateTime(2026, 12, 9, 8, 2);
+    agendaNow = () => now;
     Assignment task(int n, DateTime due) => Assignment(
         id: 'task-$n',
         title: '任务 $n',
@@ -65,6 +71,8 @@ void main() {
     await tester.pumpWidget(
         MaterialApp(home: Scaffold(body: AssignmentListScreen(store: store))));
     expect(find.text('任务 4'), findsOneWidget);
+    expect(find.text('任务 1'), findsNothing);
+    expect(find.text('任务 2'), findsNothing);
     expect(find.text('08:04'), findsOneWidget);
     store.replaceAssignmentsForTest([future]);
     await tester.pumpWidget(MaterialApp(
@@ -74,6 +82,94 @@ void main() {
     expect(find.text('明天截止'), findsOneWidget);
     expect(tester.getTopLeft(find.text('任务 5')).dy,
         greaterThan(tester.getTopLeft(find.text('其他待办')).dy));
+  });
+
+  for (final calendar in [false, true]) {
+    testWidgets(
+        'open ${calendar ? "calendar" : "home"} drops homework at its deadline without a sync',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(800, 2000);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final month = DateTime.now();
+      final start = DateTime(month.year, month.month, 15, 12);
+      final testStart = tester.binding.clock.now();
+      agendaNow =
+          () => start.add(tester.binding.clock.now().difference(testStart));
+      Assignment work(String id, int seconds, {String status = 'pending'}) =>
+          Assignment(
+              id: id,
+              courseName: '课程 $id',
+              title: id,
+              status: status,
+              deadlineAt: start.add(Duration(seconds: seconds)),
+              requirementsText: '',
+              lastSyncedAt: start);
+      store.replaceAssignmentsForTest([
+        work('之前已截止', -1),
+        work('马上截止', 10),
+        work('仍可提交', 120),
+        work('已经交过', -1, status: 'submitted'),
+      ]);
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: calendar
+                  ? CalendarScreen(store: store)
+                  : AssignmentListScreen(store: store))));
+      await tester.pump(const Duration(milliseconds: 9999));
+      expect(find.text('马上截止'), findsOneWidget);
+      expect(find.text('之前已截止'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(find.text('马上截止'), findsNothing);
+      expect(find.text('仍可提交'), findsOneWidget);
+      expect(feeds.examCalls, 0);
+      await tester.pumpWidget(
+          MaterialApp(home: Scaffold(body: StatsScreen(store: store))));
+      for (final (label, value) in [
+        ('待完成', '1'),
+        ('已过期', '2'),
+        ('已完成', '1'),
+        ('总计', '4')
+      ]) {
+        final row = find
+            .ancestor(of: find.text(label), matching: find.byType(Row))
+            .first;
+        expect(find.descendant(of: row, matching: find.text(value)),
+            findsOneWidget);
+      }
+      expect(find.text('课程 马上截止'), findsNothing);
+    });
+  }
+
+  testWidgets(
+      'returning from background rechecks elapsed deadlines with sync disabled',
+      (tester) async {
+    var time = DateTime.now();
+    agendaNow = () => time;
+    final due = time.add(const Duration(hours: 2));
+    store.replaceAssignmentsForTest([
+      Assignment(
+          id: 'snzl:resumed',
+          courseName: '数学',
+          title: '后台期间截止',
+          deadlineAt: due,
+          status: 'pending',
+          requirementsText: '',
+          lastSyncedAt: time)
+    ]);
+    await tester.pumpWidget(StudyAssistantApp(
+        assignmentStore: store,
+        notificationService: notifications,
+        updateService: _NoUpdate()));
+    await tester.pumpAndSettle();
+    expect(find.text('后台期间截止'), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    time = due;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('后台期间截止'), findsNothing);
+    expect(feeds.examCalls, 0);
   });
 
   test('one reminder and detail for a two-source exam, including after re-sync',

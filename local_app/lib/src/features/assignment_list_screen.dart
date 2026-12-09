@@ -17,8 +17,9 @@ class AssignmentListScreen extends StatelessWidget {
     return AnimatedBuilder(
       animation: store,
       builder: (context, _) {
-        final assignments = store.visibleAssignments;
-        final today = _todayAssignments(assignments);
+        final now = store.now();
+        final assignments = store.visibleAssignmentsAt(now);
+        final today = _todayAssignments(assignments, now);
         final todayIds = today.map((item) => item.id).toSet();
         final upcoming = assignments
             .where((item) => !todayIds.contains(item.id))
@@ -67,13 +68,15 @@ class AssignmentListScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
                 for (final assignment in today)
-                  _AssignmentCard(assignment: assignment, compactDate: false),
+                  _AssignmentCard(
+                      assignment: assignment, compactDate: false, now: now),
                 if (upcoming.isNotEmpty) ...[
                   const SizedBox(height: 18),
                   const _SectionHeader(title: '其他待办'),
                   const SizedBox(height: 10),
                   for (final assignment in upcoming)
-                    _AssignmentCard(assignment: assignment, compactDate: true),
+                    _AssignmentCard(
+                        assignment: assignment, compactDate: true, now: now),
                 ],
               ],
             ],
@@ -83,8 +86,8 @@ class AssignmentListScreen extends StatelessWidget {
     );
   }
 
-  List<Assignment> _todayAssignments(List<Assignment> assignments) {
-    final now = DateTime.now();
+  List<Assignment> _todayAssignments(
+      List<Assignment> assignments, DateTime now) {
     final today = assignments
         .where(
           (item) => DateUtils.isSameDay(item.deadlineAt, now),
@@ -234,18 +237,19 @@ class _AssignmentCard extends StatelessWidget {
   const _AssignmentCard({
     required this.assignment,
     required this.compactDate,
+    required this.now,
   });
 
   final Assignment assignment;
   final bool compactDate;
+  final DateTime now;
 
   @override
   Widget build(BuildContext context) {
     final time = assignment.deadlineAt;
     final deadline =
         time == null ? '' : DateFormat('M月d日 HH:mm', 'zh_CN').format(time);
-    final urgent =
-        time != null && time.difference(DateTime.now()).inHours <= 24;
+    final urgent = time != null && time.difference(now).inHours <= 24;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Card(
@@ -355,7 +359,6 @@ class _AssignmentCard extends StatelessWidget {
   }
 
   String _relativeDeadline() {
-    final now = DateTime.now();
     final time = assignment.deadlineAt;
     if (time == null) return assignment.isExam ? '考试时间待定' : '未提供截止时间';
     if (!time.isAfter(now)) {

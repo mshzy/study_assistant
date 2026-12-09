@@ -2,6 +2,7 @@ import 'package:html/dom.dart';
 import 'package:html/parser.dart' as parser;
 
 import '../models/assignment.dart';
+import 'homework_status.dart';
 
 class ChaoxingAssignmentParser {
   static List<Assignment> parseWorkHtml(
@@ -100,7 +101,7 @@ class ChaoxingAssignmentParser {
       title: _decodeEntities(_stripTags(title)).trim(),
       deadlineAt: deadline?.value,
       requirementsText: _extractRequirement(block, cleanText),
-      status: _inferStatus(cleanText),
+      status: homeworkStatusFromHtml(_inferStatus(cleanText), block),
       submitUrl: sourceUrl == null
           ? null
           : baseUri.resolve(_decodeEntities(sourceUrl)).toString(),
