@@ -64,6 +64,15 @@ class TimetableWeek {
   final List<TimetableLesson> lessons;
   final DateTime updatedAt;
 
+  // Course weekdays and period dates refer to the school's civil calendar.
+  static DateTime schoolDate(DateTime instant) {
+    final china = instant.toUtc().add(const Duration(hours: 8));
+    return DateTime(china.year, china.month, china.day);
+  }
+
+  static DateTime mondayOf(DateTime date) => DateTime(
+      date.year, date.month, date.day - date.weekday + DateTime.monday);
+
   DateTime? dateForDay(int weekday) {
     final first = firstMonday;
     if (first == null) return null;

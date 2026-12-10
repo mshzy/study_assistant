@@ -19,8 +19,9 @@ class ChaoxingTimetableParser {
       throw const FormatException('课表缺少学期周次信息');
     }
     final number = requested.clamp(1, maxWeek);
-    final firstMonday = _firstDate(
-        curriculum['firstWeekDate'] ?? curriculum['firstWeekDateReal']);
+    final start = _firstDate(curriculum['firstWeekDate']) ??
+        _firstDate(curriculum['firstWeekDateReal']);
+    final firstMonday = start == null ? null : TimetableWeek.mondayOf(start);
     var clocks = curriculum['lessonTimeConfigArray'];
     var early = _int(curriculum['earlyMorningSection']) ?? 0;
     final campuses = curriculum['campusLessonTimeConfigArray'];
@@ -92,17 +93,20 @@ class ChaoxingTimetableParser {
   static int? _int(dynamic value) => int.tryParse(value?.toString() ?? '');
 
   static DateTime? _firstDate(dynamic value) {
-    final raw = value?.toString() ?? '';
+    final raw = value?.toString().trim() ?? '';
     final stamp = int.tryParse(raw);
     if (stamp != null && (raw.length == 13 || raw.length == 10)) {
-      final chinaTime = DateTime.fromMillisecondsSinceEpoch(
-              raw.length == 10 ? stamp * 1000 : stamp,
-              isUtc: true)
-          .add(const Duration(hours: 8));
-      return DateTime(chinaTime.year, chinaTime.month, chinaTime.day);
+      return TimetableWeek.schoolDate(DateTime.fromMillisecondsSinceEpoch(
+          raw.length == 10 ? stamp * 1000 : stamp,
+          isUtc: true));
     }
     final date = DateTime.tryParse(raw);
-    return date == null ? null : DateTime(date.year, date.month, date.day);
+    if (date == null) return null;
+    // Dart converts a timestamp with Z or an explicit offset to UTC. An
+    // unzoned date already contains the school's year, month and day.
+    return date.isUtc
+        ? TimetableWeek.schoolDate(date)
+        : DateTime(date.year, date.month, date.day);
   }
 
   static String _hours(dynamic clocks, int start, int length) {

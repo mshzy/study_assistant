@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -13,6 +14,7 @@ import 'package:study_assistant_mobile/src/features/stats_screen.dart';
 import 'package:study_assistant_mobile/src/features/exam_screen.dart';
 import 'package:study_assistant_mobile/src/features/timetable_screen.dart';
 import 'package:study_assistant_mobile/src/local/chaoxing_local_client.dart';
+import 'package:study_assistant_mobile/src/local/chaoxing_timetable_parser.dart';
 import 'package:study_assistant_mobile/src/models/assignment.dart';
 import 'package:study_assistant_mobile/src/models/timetable_week.dart';
 import 'package:study_assistant_mobile/src/models/widget_snapshot.dart';
@@ -290,6 +292,127 @@ void main() {
     expect(find.textContaining('本地记录'), findsOneWidget);
     expect(find.text('高等数学'), findsOneWidget);
     expect(feeds.weeks, [null, 3, 2]);
+    await tester.tap(find.text('回到本周'));
+    await tester.pumpAndSettle();
+    expect(find.text('第 2 周 / 共 3 周'), findsOneWidget);
+    expect(find.text('高等数学'), findsOneWidget);
+    expect(feeds.weeks, [null, 3, 2, null]);
+  });
+
+  for (final offline in [false, true]) {
+    testWidgets(
+        'returning to today restores both lessons ${offline ? 'from the v1.2.3 cache' : 'from the school timetable'}',
+        (tester) async {
+      // Thursday just after midnight in China, still Wednesday in UTC.
+      agendaNow = () => DateTime.utc(2026, 12, 30, 16, 5);
+      final week = ChaoxingTimetableParser.parse({
+        'result': 1,
+        'data': {
+          'curriculum': {
+            'uuid': 'test-term',
+            'firstWeekDate': '2026-12-28T00:00:00+08:00',
+            'currentWeek': 1,
+            'maxWeek': 16,
+          },
+          'lessonArray': [
+            for (final (name, day, section) in [
+              ('今日早课', DateTime.thursday, 1),
+              ('今日午课', DateTime.thursday, 5),
+              ('另一天的课', DateTime.tuesday, 3),
+            ])
+              {
+                'name': name,
+                'dayOfWeek': day,
+                'beginNumber': section,
+                'length': 2
+              },
+          ],
+        }
+      });
+      if (offline) {
+        // v1.2.3 took the UTC date of Monday at midnight in China (Sunday).
+        final oldFirst = DateTime(2026, 12, 27).toIso8601String();
+        final oldTerm = 'test-term/$oldFirst';
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+            'chaoxing_timetable_v1',
+            jsonEncode({
+              'owner': 'a',
+              'term': oldTerm,
+              'current': 1,
+              'weeks': {
+                '1': {...week.toJson(), 'term': oldTerm, 'first': oldFirst}
+              },
+            }));
+        feeds.timetableFails = true;
+      } else {
+        feeds.delayed = Completer<TimetableWeek>()..complete(week);
+      }
+
+      await tester.pumpWidget(
+          MaterialApp(home: Scaffold(body: TimetableScreen(store: store))));
+      await tester.pumpAndSettle();
+      expect(find.text('今日早课'), findsOneWidget);
+      final other = find.bySemanticsLabel(RegExp('^星期二，'));
+      await tester.tap(other);
+      await tester.pumpAndSettle();
+      expect(find.text('另一天的课'), findsOneWidget);
+      expect(find.text('今日早课'), findsNothing);
+      await tester.tap(find.text('今天'));
+      await tester.pumpAndSettle();
+      expect(find.text('当天没有课程'), findsNothing);
+      expect(find.text('今日早课'), findsOneWidget);
+      expect(find.text('今日午课'), findsOneWidget);
+      expect(find.text('另一天的课'), findsNothing);
+      // An empty neighbouring day must not clear the underlying week either.
+      await tester.tap(find.bySemanticsLabel(RegExp('^星期五，')));
+      await tester.pumpAndSettle();
+      expect(find.text('当天没有课程'), findsOneWidget);
+      expect(find.text('今日午课'), findsNothing);
+      await tester.tap(find.text('今天'));
+      await tester.pumpAndSettle();
+      expect(find.text('今日早课'), findsOneWidget);
+      expect(find.text('今日午课'), findsOneWidget);
+      expect(feeds.weeks, [null]);
+      if (offline) {
+        // A fresh copy of the same week must not undo a selection made
+        // while the corrected offline copy is still on screen.
+        feeds.timetableFails = false;
+        final refresh = Completer<TimetableWeek>();
+        feeds.delayed = refresh;
+        await tester.tap(find.byTooltip('刷新课表'));
+        await tester.pump();
+        await tester.tap(other);
+        await tester.pump();
+        await tester.tap(find.text('今天'));
+        await tester.pump();
+        refresh.complete(week);
+        await tester.pumpAndSettle();
+        expect(find.text('今日早课'), findsOneWidget);
+        expect(find.text('今日午课'), findsOneWidget);
+        expect(find.text('另一天的课'), findsNothing);
+        expect(feeds.weeks, [null, null]);
+      }
+    });
+  }
+
+  testWidgets(
+      'returning to a genuinely free today keeps the rest of the week visible',
+      (tester) async {
+    // The fixture has one Monday lesson in week 2. Today is Thursday.
+    agendaNow = () => DateTime.utc(2026, 9, 17, 4);
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: TimetableScreen(store: store))));
+    await tester.pumpAndSettle();
+    expect(find.text('高等数学'), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel(RegExp('^星期一，')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('今天'));
+    await tester.pumpAndSettle();
+    expect(find.text('今天没有课程，以下是本周其他日期的课。'), findsOneWidget);
+    expect(find.text('星期一'), findsOneWidget);
+    expect(find.text('高等数学'), findsOneWidget);
+    expect(feeds.weeks, [null]);
   });
 
   testWidgets(

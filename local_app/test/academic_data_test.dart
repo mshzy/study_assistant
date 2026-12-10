@@ -259,6 +259,64 @@ void main() {
         throwsFormatException);
   });
 
+  test('all school date formats put lessons on the same local calendar day',
+      () {
+    for (final first in [
+      '2026-09-07',
+      '2026-09-07T00:00:00+08:00',
+      '2026-09-06T16:00:00Z',
+      DateTime.utc(2026, 9, 6, 16).millisecondsSinceEpoch,
+      DateTime.utc(2026, 9, 6, 16).millisecondsSinceEpoch ~/ 1000,
+    ]) {
+      final data = timetableData();
+      data['data']['curriculum']['firstWeekDate'] = first;
+      final week = ChaoxingTimetableParser.parse(data);
+      expect(week.dateForDay(DateTime.monday), DateTime(2026, 9, 14),
+          reason: '$first');
+      expect(week.dateForDay(DateTime.sunday), DateTime(2026, 9, 20),
+          reason: '$first');
+    }
+    final fallback = timetableData();
+    final curriculum = fallback['data']['curriculum'] as Map;
+    curriculum['firstWeekDate'] = '';
+    curriculum['firstWeekDateReal'] = '2026-09-09';
+    expect(
+        ChaoxingTimetableParser.parse(fallback).dateForDay(DateTime.wednesday),
+        DateTime(2026, 9, 16));
+  });
+
+  test(
+      'refresh after correcting a cached term keeps the other week and current pointer',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final corrected = ChaoxingTimetableParser.parse(timetableData());
+    final oldFirst = DateTime(2026, 9, 6).toIso8601String();
+    final oldTerm = 'autumn/$oldFirst';
+    await prefs.setString(
+        'chaoxing_timetable_v1',
+        jsonEncode({
+          'owner': 'a',
+          'term': oldTerm,
+          'current': 2,
+          'weeks': {
+            for (final n in [2, 3])
+              '$n': {
+                ...corrected.toJson(),
+                'week': n,
+                'term': oldTerm,
+                'first': oldFirst
+              }
+          }
+        }));
+    expect(TimetableCache.get(prefs, 'a', null)?.term, corrected.term);
+    await TimetableCache.save(prefs, 'a', corrected, current: true);
+    expect(TimetableCache.get(prefs, 'a', 3)?.dateForDay(1),
+        DateTime(2026, 9, 21));
+    expect(TimetableCache.get(prefs, 'a', null)?.dateForDay(1),
+        DateTime(2026, 9, 14));
+  });
+
   test('weekly cache is isolated by account and invalidated across terms',
       () async {
     SharedPreferences.setMockInitialValues({});
@@ -275,6 +333,12 @@ void main() {
         ChaoxingTimetableParser.parse(timetableData(term: 'spring')),
         current: true);
     expect(TimetableCache.get(prefs, 'a', 3), isNull);
+    // Browsing another term's week does not establish which week is "本周".
+    await TimetableCache.save(prefs, 'a',
+        ChaoxingTimetableParser.parse(timetableData(term: 'next'), week: 4),
+        current: false);
+    expect(TimetableCache.get(prefs, 'a', null), isNull);
+    expect(TimetableCache.get(prefs, 'a', 4)?.number, 4);
   });
 
   test('a damaged cached week can be replaced by the next refresh', () async {

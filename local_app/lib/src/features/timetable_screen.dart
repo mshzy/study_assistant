@@ -75,7 +75,19 @@ class _TimetableScreenState extends State<TimetableScreen> {
     for (final lesson in week?.lessons ?? const <TimetableLesson>[]) {
       (byDay[lesson.weekday] ??= []).add(lesson);
     }
-    final days = _day == null ? (byDay.keys.toList()..sort()) : [_day!];
+    final today = TimetableWeek.schoolDate(widget.store.now());
+    final todayWeekday =
+        DateUtils.isSameDay(week?.dateForDay(today.weekday), today)
+            ? today.weekday
+            : null;
+    final selected = _day;
+    final showOtherDays = selected != null &&
+        selected == todayWeekday &&
+        byDay.isNotEmpty &&
+        !byDay.containsKey(selected);
+    final days = selected == null || showOtherDays
+        ? (byDay.keys.toList()..sort())
+        : [selected];
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
       children: [
@@ -103,6 +115,7 @@ class _TimetableScreenState extends State<TimetableScreen> {
         if (week != null) ...[
           _WeekPicker(
               week: week,
+              todayWeekday: todayWeekday,
               byDay: byDay,
               selectedDay: _day,
               onSelect: (day) =>
@@ -121,7 +134,11 @@ class _TimetableScreenState extends State<TimetableScreen> {
                       setState(() => _day = null);
                       _load(null);
                     }),
-          if (days.isEmpty) ...[
+          if (showOtherDays) ...[
+            const SizedBox(height: 16),
+            const AcademicNotice('今天没有课程，以下是本周其他日期的课。',
+                icon: Icons.event_available_outlined),
+          ] else if (days.isEmpty) ...[
             const SizedBox(height: 16),
             const AcademicNotice('本周没有课程',
                 icon: Icons.event_available_outlined),
@@ -169,6 +186,7 @@ class _TimetableScreenState extends State<TimetableScreen> {
 class _WeekPicker extends StatelessWidget {
   const _WeekPicker(
       {required this.week,
+      required this.todayWeekday,
       required this.byDay,
       required this.selectedDay,
       required this.onSelect,
@@ -179,6 +197,7 @@ class _WeekPicker extends StatelessWidget {
       required this.onCurrent});
 
   final TimetableWeek week;
+  final int? todayWeekday;
   final Map<int, List<TimetableLesson>> byDay;
   final int? selectedDay;
   final ValueChanged<int> onSelect;
@@ -221,6 +240,7 @@ class _WeekPicker extends StatelessWidget {
                     _DayButton(
                         day: day,
                         date: week.dateForDay(day),
+                        isToday: day == todayWeekday,
                         width: width,
                         markerSize: markerSize,
                         selected: selectedDay == day,
@@ -247,6 +267,7 @@ class _DayButton extends StatelessWidget {
   const _DayButton(
       {required this.day,
       required this.date,
+      required this.isToday,
       required this.width,
       required this.markerSize,
       required this.selected,
@@ -254,6 +275,7 @@ class _DayButton extends StatelessWidget {
       required this.onTap});
   final int day;
   final DateTime? date;
+  final bool isToday;
   final double width;
   final double markerSize;
   final bool selected;
@@ -262,7 +284,6 @@ class _DayButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final today = DateUtils.isSameDay(date, DateTime.now());
     final theme = Theme.of(context);
     final weekday = _weekdays[day - 1];
     return Semantics(
@@ -273,7 +294,7 @@ class _DayButton extends StatelessWidget {
       label: [
         '星期$weekday',
         if (date != null) DateFormat('M月d日').format(date!),
-        if (today) '今天',
+        if (isToday) '今天',
         '$lessons 门课'
       ].join('，'),
       child: SizedBox(
@@ -286,9 +307,9 @@ class _DayButton extends StatelessWidget {
             child:
                 Column(mainAxisAlignment: MainAxisAlignment.center, children: [
               if (date != null) ...[
-                Text(today ? '今天' : weekday,
+                Text(isToday ? '今天' : weekday,
                     style: theme.textTheme.bodySmall?.copyWith(
-                        color: today
+                        color: isToday
                             ? theme.colorScheme.primary
                             : theme.colorScheme.onSurfaceVariant,
                         fontWeight: FontWeight.w700)),
@@ -298,7 +319,7 @@ class _DayButton extends StatelessWidget {
                   dimension: markerSize,
                   child: CalendarDateMarker(
                     date == null ? weekday : '${date!.day}',
-                    isToday: today,
+                    isToday: isToday,
                     selected: selected,
                     hasEvent: lessons > 0,
                   )),

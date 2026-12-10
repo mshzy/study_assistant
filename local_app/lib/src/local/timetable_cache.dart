@@ -15,12 +15,36 @@ class TimetableCache {
       if (cache is Map<String, dynamic> &&
           cache['owner'] == owner &&
           cache['weeks'] is Map) {
+        _repairWeekStarts(cache);
         return cache;
       }
     } on FormatException {
       // An unreadable cache can be replaced on the next successful refresh.
     }
     return {};
+  }
+
+  // Up to v1.2.3, a Monday at midnight with a zone offset could be stored as
+  // Sunday. The old start was also included in the term key of every week.
+  // Repair both before selecting a week or merging a fresh server response.
+  static void _repairWeekStarts(Map<String, dynamic> cache) {
+    for (final week in (cache['weeks'] as Map).values.whereType<Map>()) {
+      final raw = week['first'];
+      if (raw is! String) continue;
+      final date = DateTime.tryParse(raw);
+      if (date == null || date.weekday == DateTime.monday) continue;
+      final monday = date.weekday == DateTime.sunday
+          ? DateTime(date.year, date.month, date.day + 1)
+          : TimetableWeek.mondayOf(date);
+      final first = monday.toIso8601String();
+      week['first'] = first;
+      final term = week['term'];
+      if (term is String && (term == raw || term.endsWith('/$raw'))) {
+        final corrected = term.substring(0, term.length - raw.length) + first;
+        week['term'] = corrected;
+        if (cache['term'] == term) cache['term'] = corrected;
+      }
+    }
   }
 
   static TimetableWeek? get(SharedPreferences prefs, String owner, int? week) {
@@ -61,7 +85,10 @@ class TimetableCache {
         jsonEncode({
           'owner': owner,
           'term': value.term,
-          'current': current || !sameTerm ? value.number : previous['current'],
+          if (current)
+            'current': value.number
+          else if (sameTerm)
+            'current': previous['current'],
           'weeks': weeks
         }));
   }
